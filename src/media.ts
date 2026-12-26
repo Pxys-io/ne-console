@@ -1,8 +1,8 @@
 /**
- * Media: the week's five readings and what came before them. The reading-list job writes one index a week; this
+ * Media: the week's five readings. The reading-list job writes one index a week; this
  * page only reads it. It is the one page about the reader's own learning, not a running system.
  */
-import { type Cell, cell, type Tile, type Tone, table, top, verdict } from './blocks.ts';
+import { type Cell, cell, type Tile, type Tone, top, verdict } from './blocks.ts';
 import { html } from './page.ts';
 import { type Json, list, missing, num, object, text } from './record.ts';
 import type { S3 } from './s3.ts';
@@ -13,7 +13,6 @@ export const INDEX = 'ops/reading-list/index.json';
 const LATE_DAYS = 8;
 /** The list picks this many readings a week. */
 const PICKS = 5;
-const PAST_WEEKS = 4;
 
 export type Read = { index?: Json; problem?: string };
 
@@ -82,23 +81,8 @@ export function page(found: Read, now: Date): string {
     : late
       ? '<p>The list is late, so this week’s picks are not known.</p>'
       : '<p>The list names no picks this week.</p>';
-  const weeks = [...new Set(list(index.history).map((row) => text(row.week)))].sort().reverse();
-  const past = weeks.filter((value) => value !== week).slice(0, PAST_WEEKS);
-  const earlier = table(
-    ['Week', 'Reading', 'Kind'],
-    list(index.history)
-      .filter((row) => past.includes(text(row.week)))
-      .sort((a, b) => text(b.week).localeCompare(text(a.week)))
-      .map((row) => ({ cells: [text(row.week), title(row), text(row.kind)] })),
-    'No earlier weeks.',
-  );
   const broken = failed.length
     ? `<p>Sources that failed this week: ${failed.map((source) => html(text(source.name) || text(source.source))).join(', ')}.</p>`
     : '';
-  return [
-    top(said, tone, numbers),
-    `<h2>This week's five</h2>${current}`,
-    `<h2>The ${past.length} weeks before</h2>${earlier}`,
-    broken,
-  ].join('');
+  return [top(said, tone, numbers), `<h2>This week's five</h2>${current}`, broken].join('');
 }
