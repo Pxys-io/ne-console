@@ -379,43 +379,48 @@ test('a cost line that spends with no budget leaves the month not known, never o
 test('a pool issue that failed before it landed counts as a failure, and a withdrawal before any draft counts nowhere', async () => {
   const { pool } = await import('../src/compare.ts');
   const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString();
-  const drawn = [1, 2, 3, 4, 5].map((issue) => ({
-    issue,
-    tool: issue <= 3 ? 'shipru' : 'praxis',
-    complexity: 'low',
-    drawn: ago(10),
-  }));
+  const row = (n: number, repo: string, stage: string, ended: string, more = {}) => ({
+    table: 'issue',
+    item: `nousergon/system-ops#${n}:nousergon/${repo}`,
+    pool: true,
+    taken: ago(9),
+    stage,
+    ended,
+    ...more,
+  });
   const shipru = [
-    { table: 'issue', item: 'nousergon/system-ops#1:nousergon/krepis', stage: 'stopped', drafts: 1, ended: ago(8) },
-    { table: 'issue', item: 'nousergon/system-ops#1:nousergon/krepis', stage: 'landed', unaided: true, ended: ago(6) },
-    { table: 'issue', item: 'nousergon/system-ops#2:nousergon/krepis', stage: 'withdrawn', drafts: 0, ended: ago(7) },
-    { table: 'issue', item: 'nousergon/system-ops#3:nousergon/agens', stage: 'landed', unaided: false, ended: ago(5) },
+    row(1, 'krepis', 'stopped', ago(8), { drafts: 1 }),
+    row(1, 'krepis', 'landed', ago(6), { unaided: true }),
+    row(2, 'krepis', 'withdrawn', ago(7), { drafts: 0 }),
+    row(3, 'agens', 'landed', ago(5), { unaided: false }),
+    { ...row(9, 'krepis', 'landed', ago(5), { unaided: true }), pool: false },
   ];
+  const praxis = (issue: number, claimed: string, ...stages: string[]) => ({
+    repo: 'system-ops',
+    issue,
+    history: [
+      { stage: 'claimed', at: claimed },
+      ...stages.map((stage, index) => ({ stage, at: ago(7 - index * 0.5), reason_code: 'checks_red' })),
+    ],
+  });
   const history = [
-    {
-      repo: 'system-ops',
-      issue: 4,
-      history: [
-        { stage: 'claimed', at: ago(9) },
-        { stage: 'drafted', at: ago(8) },
-        { stage: 'needs_fix', at: ago(7), reason_code: 'checks_red' },
-        { stage: 'drafted', at: ago(6) },
-        { stage: 'landed', at: ago(5) },
-      ],
-    },
-    {
-      repo: 'system-ops',
-      issue: 5,
-      history: [
-        { stage: 'claimed', at: ago(9) },
-        { stage: 'drafted', at: ago(8) },
-        { stage: 'withdrawn', at: ago(7) },
-      ],
-    },
+    praxis(4, ago(8), 'drafted', 'needs_fix', 'drafted', 'landed'),
+    praxis(5, ago(8), 'drafted', 'withdrawn'),
+    // Claimed before the split, or held before the first draw: neither is in the pool.
+    praxis(6, ago(12), 'drafted', 'landed'),
+    praxis(7, ago(8), 'drafted', 'landed'),
   ];
-  const how = pool(drawn, shipru, history).map((one) => `${one.how}${one.alone ? ' alone' : ''}`);
+  const how = pool(shipru, history, { start: now.getTime() - 10 * 3_600_000, exclude: new Set([7]) }).map(
+    (one) => `${one.item.replace(/:.*/, '')} ${one.how}${one.alone ? ' alone' : ''}`,
+  );
   // A later landing never wipes out the failure; agens's person-merge is no help; a retry inside Praxis is no failure.
-  assert.deepEqual(how, ['failed', 'open', 'finished alone', 'finished alone', 'failed']);
+  assert.deepEqual(how, [
+    'nousergon/system-ops#1 failed',
+    'nousergon/system-ops#2 open',
+    'nousergon/system-ops#3 finished alone',
+    'system-ops#4 finished alone',
+    'system-ops#5 failed',
+  ]);
 });
 
 test("Shipru's count toward taking over counts only issues it landed since the count started, at the recent pace", async () => {
@@ -437,7 +442,7 @@ test("Shipru's count toward taking over counts only issues it landed since the c
   assert.equal(takeover([], now, now.getTime()).reach, 'not at this pace');
 });
 
-test("the pool comparison is not known when the draws or Praxis's issue history cannot be trusted", async () => {
+test("the pool comparison is not known when its start is not set or Praxis's issue history cannot be trusted", async () => {
   const { page: compare } = await import('../src/compare.ts');
   const shipru = { generated_utc: recent, cadence_minutes: 5, rows: [] };
   const written = new Date(now.getTime() - 3_600_000);
@@ -445,9 +450,13 @@ test("the pool comparison is not known when the draws or Praxis's issue history 
     { praxis: {}, shipru } as never,
     {},
     now,
-    { rows: [], bad: 0, written },
     { rows: [], bad: 2, written },
+    { start: now.getTime(), exclude: new Set() },
   );
   assert.match(html, /In the pool: not known/);
-  assert.match(html, /draws have 2 lines this page cannot read/);
+  assert.match(html, /history has 2 lines this page cannot read/);
+  assert.match(
+    compare({ praxis: {}, shipru } as never, {}, now, { rows: [], bad: 0, written }),
+    /pool split starts is not set/,
+  );
 });

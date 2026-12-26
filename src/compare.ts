@@ -12,8 +12,6 @@ import type { S3 } from './s3.ts';
 
 /** Each issue's stage changes, one JSON line per issue, written in the same run as Praxis's record. */
 export const HISTORY = 'ops/checks/praxis-metrics/history.jsonl';
-/** The draw that gave each pool issue to one tool: one JSON line per issue, written by the drawing script. */
-export const DRAWS = 'ops/pool/draws.jsonl';
 /** Praxis rewrites its issue history once a sweep day (and after a restart), so a day and a margin is current. */
 export const HISTORY_MAX_MS = 26 * 3_600_000;
 /** Shipru takes over once it has finished this many issues, pool or not, since the count started. */
@@ -107,15 +105,6 @@ async function lines(s3: S3 | undefined, key: string, what: string, needs: (row:
 /** Praxis's issue history: each row needs its list of stage changes. */
 export const history = (s3: S3 | undefined): Promise<Lines> =>
   lines(s3, HISTORY, "Praxis's issue history", (row) => Array.isArray(row.history));
-/** The pool's draws: each row needs its issue number and the tool it went to. */
-export const draws = (s3: S3 | undefined): Promise<Lines> =>
-  lines(
-    s3,
-    DRAWS,
-    "The pool's draws",
-    (row) => num(row.issue) !== undefined && ['shipru', 'praxis'].includes(text(row.tool)),
-  );
-
 /** The middle value, or the mean of the two middle values; undefined for none. */
 const median = (values: number[]): number | undefined => {
   if (!values.length) return undefined;
@@ -134,11 +123,6 @@ const repoOf = (item: string): string =>
   /^[\w.-]+\/[\w.-]+#\d+:(?:[\w.-]+\/)?([\w.-]+)$/.exec(item)?.[1] ??
   /^(?:[\w.-]+\/)?([\w.-]+)#\d+$/.exec(item)?.[1] ??
   item;
-/** The tracker issue number an item names: "system-ops#N", "owner/system-ops#N" or "owner/system-ops#N:owner/repo". */
-const trackerIssue = (item: string): number | undefined => {
-  const found = /^(?:[\w.-]+\/)?system-ops#(\d+)(?::|$)/.exec(item);
-  return found ? Number(found[1]) : undefined;
-};
 /** "owner/repo#N" or "repo#N" (Praxis leaves out its owner) as the issue's address, or no link. */
 const issue = (item: string): Cell => {
   const found = /^(?:([\w.-]+)\/)?([\w.-]+)#(\d+)(?::[\w./-]+)?$/.exec(item);
@@ -156,6 +140,7 @@ export type Result = {
   tool: 'Shipru' | 'Praxis';
   item: string;
   complexity: string;
+  /** When the tool took it: Shipru's first `taken`, Praxis's first claim; both follow the draw within minutes. */
   drawn: number;
   how: 'finished' | 'failed' | 'already done' | 'open';
   alone: boolean;
@@ -190,7 +175,7 @@ function shipruResult(rows: Json[], draw: Json): Result {
     );
   return {
     tool: 'Shipru',
-    item: text((ending ?? rows[0])?.item) || `system-ops#${num(draw.issue)}`,
+    item: text((ending ?? rows[0])?.item),
     complexity: text(draw.complexity) || 'not recorded',
     drawn: at(draw.drawn),
     how,
@@ -246,20 +231,35 @@ function praxisResult(row: Json | undefined, draw: Json): Result {
   };
 }
 
-/** Each pool issue's result for the tool that drew it. */
-export function pool(drawn: Json[], shipruRows: Json[], praxisHistory: Json[]): Result[] {
-  return drawn.map((draw) => {
-    const number = num(draw.issue);
-    if (text(draw.tool) === 'shipru')
-      return shipruResult(
-        shipruRows.filter((row) => row.table === 'issue' && trackerIssue(text(row.item)) === number),
-        draw,
-      );
-    return praxisResult(
-      praxisHistory.find((row) => text(row.repo) === 'system-ops' && num(row.issue) === number),
-      draw,
-    );
+/** Where the split starts and which tracker issues Praxis already held before the first draw; operator settings. */
+export type Split = { start?: number; exclude: Set<number> };
+
+/**
+ * Each pool issue's result for the tool that drew it. Shipru marks its drawn issues `pool` on its own rows. Praxis gets
+ * only drawn issues from the split's start, so its half is every tracker issue it first claimed after the start, less
+ * those it held before the first draw.
+ */
+export function pool(shipruRows: Json[], praxisHistory: Json[], split: Split): Result[] {
+  const ours = shipruRows.filter((row) => row.table === 'issue' && row.pool === true);
+  const numbers = [...new Set(ours.map((row) => text(row.item)))];
+  const shipru = numbers.map((item) => {
+    const rows = ours.filter((row) => text(row.item) === item);
+    const first = [...rows].sort((a, b) => at(a.taken) - at(b.taken))[0] ?? {};
+    return shipruResult(rows, { complexity: first.complexity, drawn: first.taken });
   });
+  const praxis = praxisHistory
+    .filter((row) => text(row.repo) === 'system-ops' && !split.exclude.has(num(row.issue) ?? -1))
+    .map((row) => {
+      const claimed = list(row.history)
+        .filter((move) => text(move.stage) === 'claimed')
+        .map((move) => at(move.at))
+        .filter((moment) => !Number.isNaN(moment))
+        .sort((a, b) => a - b)[0];
+      return { row, claimed };
+    })
+    .filter(({ claimed }) => split.start !== undefined && claimed !== undefined && claimed > split.start)
+    .map(({ row, claimed }) => praxisResult(row, { issue: row.issue, drawn: new Date(claimed ?? 0).toISOString() }));
+  return [...shipru, ...praxis];
 }
 
 /** The Monday (UTC) that starts a moment's week. */
@@ -268,7 +268,7 @@ const weekOf = (moment: number): string => {
   return new Date(moment - ((day.getUTCDay() + 6) % 7) * DAY_MS).toISOString().slice(0, 10);
 };
 
-/** One row per period and tool: counts, the share finished without help, the middle minutes to merge and cost each. */
+/** One row per period and tool: counts, the share finished without help, middle minutes from taken to merge, cost each. */
 export function periods(results: Result[], key: (moment: number) => string): { cells: Cell[] }[] {
   const ended = results.filter((one) => one.end !== undefined);
   const keys = [...new Set(ended.map((one) => key(one.end ?? 0)))].sort().reverse();
@@ -382,7 +382,7 @@ export function page(
   links: { signoff?: string | undefined; checklist?: string | undefined; start?: string | undefined },
   now: Date,
   past: Lines = { rows: [], bad: 0, problem: "Praxis's issue history was not read." },
-  split: Lines = { rows: [], bad: 0, problem: "The pool's draws were not read." },
+  split: Split = { exclude: new Set() },
 ): string {
   const parsed = Date.parse(links.start ?? '');
   const start = Number.isNaN(parsed) ? undefined : parsed;
@@ -394,11 +394,9 @@ export function page(
       : past.bad
         ? `Praxis's issue history has ${past.bad} lines this page cannot read.`
         : undefined);
-  const splitProblem =
-    split.problem ?? (split.bad ? `The pool's draws have ${split.bad} lines this page cannot read.` : undefined);
+  const splitProblem = split.start === undefined ? 'Where the pool split starts is not set.' : undefined;
   const ahead = s.problem ? undefined : takeover(list(s.value.rows), now, start);
-  const results =
-    s.problem || historyProblem || splitProblem ? undefined : pool(split.rows, list(s.value.rows), past.rows);
+  const results = s.problem || historyProblem || splitProblem ? undefined : pool(list(s.value.rows), past.rows, split);
   const side = (tool: 'Shipru' | 'Praxis'): { finished: number; failed: number; alone: number } => {
     const mine = (results ?? []).filter((one) => one.tool === tool);
     const finished = mine.filter((one) => one.how === 'finished');
@@ -443,7 +441,7 @@ export function page(
     'Failed',
     'Already done',
     'Without help',
-    'Minutes from draw to merge, middle',
+    'Minutes from taken to merge, middle',
     'Cost per finished',
   ];
   const s1 = results ? overall(results, 'Shipru') : undefined;
@@ -464,7 +462,7 @@ export function page(
     'No measure.',
   );
   const issues = table(
-    ['Tool', 'Issue', 'Complexity', 'How it ended', 'Drawn'],
+    ['Tool', 'Issue', 'Complexity', 'How it ended', 'Taken'],
     [...(results ?? [])]
       .sort((x, y) => y.drawn - x.drawn)
       .map((one) => ({
@@ -498,7 +496,7 @@ export function page(
     ),
     heading('Steps and failures, over all ended pool issues'),
     measures,
-    heading('Pool issues, newest draw first'),
+    heading('Pool issues, newest first'),
     issues,
   ].join('');
 }
