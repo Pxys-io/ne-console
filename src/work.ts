@@ -55,6 +55,8 @@ export type Work = {
   ended?: number;
   pull?: string;
   blocked?: string;
+  /** Found already done: in the Landed column, but not a landing, so it counts in no landing figure. */
+  found?: boolean;
   /** What the holder said about it that is not a block, such as a retry after a fix was asked for. */
   note?: string;
   order?: number;
@@ -108,7 +110,7 @@ const LEDGER_STEPS: Record<string, Step> = {
   done: 'landed',
   dropped: 'stopped',
 };
-/** Shipru's stages as steps. Already done is landed: the work is in main. */
+/** Shipru's stages as steps. Already done shows with the landed work but is marked, and counts as no landing. */
 const SHIPRU_STEPS: Record<string, Step> = {
   ready: 'waiting',
   drafting: 'working',
@@ -120,7 +122,11 @@ const SHIPRU_STEPS: Record<string, Step> = {
   stopped: 'stopped',
   withdrawn: 'stopped',
 };
-/** Praxis' run outcomes as the step its item is now in. A fix needed or a held run goes back to waiting for a retry. */
+/**
+ * Praxis' run outcomes as the step its item is now in. A fix needed or a held run goes back to waiting for a retry. A
+ * lost lease stops the run with effects someone must inspect. An outcome this page does not know is shown as stopped
+ * and named, never dropped.
+ */
 const PRAXIS_STEPS: Record<string, Step> = {
   landed: 'landed',
   found_done: 'landed',
@@ -129,7 +135,9 @@ const PRAXIS_STEPS: Record<string, Step> = {
   gate_busy: 'waiting',
   refiled: 'stopped',
   withdrawn: 'stopped',
+  lease_lost: 'stopped',
 };
+const FOUND = new Set(['already_done', 'found_done']);
 
 type Source = { work: Work[]; problem?: string; samples?: Record<Timed, number[]> };
 const ENDED: Step[] = ['landed', 'stopped'];
@@ -175,10 +183,15 @@ function shipru(found: Json, now: Date): Source {
     if (row.table !== 'issue' || !step || (stage === 'withdrawn' && !num(row.drafts))) return [];
     const ended = at(row.ended);
     if (ended !== undefined) {
-      const working = (num(row.writing_minutes) ?? 0) + (num(row.checking_minutes) ?? 0);
-      const review = (num(row.reviewing_minutes) ?? 0) + (num(row.merging_minutes) ?? 0);
-      if (working > 0) samples.working.push(working);
-      if (review > 0) samples.review.push(review);
+      // A step's time counts only when every phase of it was recorded; a missing phase is not zero minutes.
+      const sum = (...names: string[]): number | undefined => {
+        const parts = names.map((name) => num(row[name]));
+        return parts.every((one) => one !== undefined) ? parts.reduce((a = 0, b = 0) => a + b, 0) : undefined;
+      };
+      const working = sum('writing_minutes', 'checking_minutes');
+      const review = sum('reviewing_minutes', 'merging_minutes');
+      if (working) samples.working.push(working);
+      if (review) samples.review.push(review);
     }
     const minutes = num(row.stage_minutes);
     const named = issue(text(row.item));
@@ -196,6 +209,7 @@ function shipru(found: Json, now: Date): Source {
         ended,
         pull: text(row.pull).includes('/pull/') ? text(row.pull) : undefined,
         blocked: text(row.trouble),
+        found: FOUND.has(stage) || undefined,
       }),
     ];
   });
@@ -214,8 +228,12 @@ function praxis(found: Json, now: Date): Source {
       const last = sorted[sorted.length - 1] ?? {};
       const outcome = text(last.outcome);
       const running = !text(last.ended_at);
-      const step = running ? 'working' : PRAXIS_STEPS[outcome];
-      if (!step) return [];
+      // A run still open is in review once its review has findings recorded; before that it is being drafted.
+      const step: Step = running
+        ? last.review_findings == null
+          ? 'working'
+          : 'review'
+        : (PRAXIS_STEPS[outcome] ?? 'stopped');
       const named = issue(text(last.item));
       return [
         work({
@@ -228,7 +246,15 @@ function praxis(found: Json, now: Date): Source {
           since: running ? at(last.started_at) : at(last.ended_at),
           taken: at(sorted[0]?.started_at),
           ended: ENDED.includes(step) ? at(last.ended_at) : undefined,
-          note: step === 'waiting' ? `retry after ${outcome.replace(/_/g, ' ')}` : undefined,
+          note:
+            step === 'waiting'
+              ? `retry after ${outcome.replace(/_/g, ' ')}`
+              : outcome === 'lease_lost'
+                ? 'lease lost: check what the run changed'
+                : !running && !PRAXIS_STEPS[outcome]
+                  ? `ended as ${outcome || 'no outcome'}`
+                  : undefined,
+          found: FOUND.has(outcome) || undefined,
         }),
       ];
     }),
@@ -302,9 +328,10 @@ export function gather(found: Read, now: Date): { work: Work[]; problems: string
     const seen = latest.get(id);
     if (!seen || (one.taken ?? one.since ?? 0) >= (seen.taken ?? seen.since ?? 0)) latest.set(id, one);
   }
+  // Only a closure known to be later than the runner's last move ends its row; an unknown time ends nothing.
   const ran = [...latest.values()].map((one): Work => {
     const end = closed.get(one.key);
-    return end && !ENDED.includes(one.step) && (end.ended ?? 0) >= (one.since ?? 0)
+    return end?.ended !== undefined && one.since !== undefined && !ENDED.includes(one.step) && end.ended > one.since
       ? work({ ...one, step: end.step, since: end.ended, ended: end.ended, blocked: undefined })
       : one;
   });
@@ -349,6 +376,7 @@ function card(one: Work, now: Date, limit: Limit | undefined): string {
     one.holder && one.holder !== one.who ? `${one.who}, ${one.holder}` : one.who,
     one.since === undefined ? 'time not recorded' : span(now.getTime() - one.since),
     slow,
+    one.found ? 'found already done, nothing to change' : undefined,
     one.note,
     one.blocked ? `blocked: ${one.blocked}` : undefined,
   ].filter(Boolean);
@@ -357,13 +385,14 @@ function card(one: Work, now: Date, limit: Limit | undefined): string {
 }
 
 /** The board: one row per track, one column per step. */
-export function board(all: Work[], titles: Map<string, string>, now: Date, rules: Limits): string {
+export function board(all: Work[], titles: Map<string, string>, now: Date, rules: Limits, unknown = false): string {
   const shown = all.filter(
     (one) =>
       (one.step !== 'landed' || (one.since !== undefined && now.getTime() - one.since <= DAY_MS)) &&
       (one.step !== 'stopped' || (one.since !== undefined && now.getTime() - one.since <= STOPPED_MS)),
   );
-  if (shown.length === 0) return '<p>No work on the board.</p>';
+  if (shown.length === 0)
+    return `<p>${unknown ? 'Not known: a record above could not be read, so an empty board proves nothing.' : 'No work on the board.'}</p>`;
   const name = (track: string): string => (track ? (titles.get(track) ?? track) : 'No track');
   const tracks = [...new Set(shown.map((one) => one.track))].sort((a, b) =>
     a === '' ? 1 : b === '' ? -1 : name(a).localeCompare(name(b)),
@@ -393,34 +422,40 @@ const titles = (found: Read): Map<string, string> =>
       .map((row) => [text(row.track), text(row.title) || text(row.track)]),
   );
 
-/** One holder's slice of the board, for its own page; a source that can't be read is said, never shown as empty. */
+/** The holder a page view asks for, from its `who` query value; anything else is everyone. */
+export const holder = (value: string | null | undefined): Who | undefined =>
+  WHO.find((one) => one.toLowerCase() === (value ?? '').toLowerCase());
+
+/** One holder's slice of the board, for its own page; every record problem is said, never shown as an empty board. */
 export function slice(found: Read, who: Who, now: Date): string {
   const { work: all, problems, samples } = gather(found, now);
-  const wrong = problems.find((one) => one.toLowerCase().includes(who.toLowerCase()));
-  if (wrong) return `<p class="problem">${html(wrong)}</p>`;
-  return board(
+  return `${problems.map((one) => `<p class="problem">${html(one)}</p>`).join('')}${board(
     all.filter((one) => one.who === who),
     titles(found),
     now,
     limits(samples),
-  );
+    problems.length > 0,
+  )}`;
 }
 
-export function page(found: Read, now: Date): string {
-  const { work: all, problems, samples } = gather(found, now);
+/** The Work page: the whole board, or one holder's part of it when the view asks for one. */
+export function page(found: Read, now: Date, who?: Who): string {
+  const gathered = gather(found, now);
+  const { problems, samples } = gathered;
+  const all = who ? gathered.work.filter((one) => one.who === who) : gathered.work;
   const rules = limits(samples);
-  const named = titles(found);
   const recent = (one: Work, span: number): boolean => one.ended !== undefined && now.getTime() - one.ended <= span;
-  const landed = all.filter((one) => one.step === 'landed' && recent(one, DAY_MS));
+  // Work found already done is shown with the landed work but is not a landing, so it counts in neither figure.
+  const landed = all.filter((one) => one.step === 'landed' && !one.found && recent(one, DAY_MS));
   const leads = all
-    .filter((one) => one.step === 'landed' && one.taken !== undefined && recent(one, 7 * DAY_MS))
+    .filter((one) => one.step === 'landed' && !one.found && one.taken !== undefined && recent(one, 7 * DAY_MS))
     .map((one) => (one.ended ?? 0) - (one.taken ?? 0));
   const open = all.filter((one) => one.step === 'working' || one.step === 'review');
   // Stuck is work someone has started that is blocked or far over its usual time; a blocked item not yet started is waiting.
   const stuck = open.filter((one) => one.blocked !== undefined || late(one, now, rules[one.step]) === 'very slow');
   const timed = Object.keys(rules).length > 0;
   const numbers: Tile[] = [
-    { label: 'Landed, last 24 hours', value: String(landed.length), note: 'every holder' },
+    { label: 'Landed, last 24 hours', value: String(landed.length), note: who ?? 'every holder' },
     {
       label: 'Usual time from start to landing',
       value: leads.length ? span(quantile(leads, 0.5)) : 'not known',
@@ -433,7 +468,7 @@ export function page(found: Read, now: Date): string {
       note: timed ? 'started, and blocked or red for time' : 'started and blocked; time colours are off',
     },
   ];
-  const said = `${open.length} pieces of work in progress or in review; ${landed.length} landed in the last 24 hours.`;
+  const said = `${who ? `${who}: ` : ''}${open.length} pieces of work in progress or in review; ${landed.length} landed in the last 24 hours.`;
   const measured = STEPS.flatMap((step) => {
     const rule = rules[step];
     return rule
@@ -445,25 +480,16 @@ export function page(found: Read, now: Date): string {
   const colours = timed
     ? `${measured.join('; ')}. The limits come from Shipru's measured step times.`
     : `Time colours are off until ${MIN_SAMPLES} finished issues have measured times for a step; there are ${samples.working.length} for In progress and ${samples.review.length} for In review.`;
-  const filter = `<p class="note">Show: <a href="#all">everyone</a>${WHO.map((who) => ` · <a href="#who-${who.toLowerCase()}">${who}</a>`).join('')}. Direct is plan work held by a person or a session, not a runner.</p>`;
-  const boards = [
-    `<div class="slice all">${board(all, named, now, rules)}</div>`,
-    ...WHO.map(
-      (who) =>
-        `<div class="slice who-${who.toLowerCase()}"><h3>${who}</h3>${board(
-          all.filter((one) => one.who === who),
-          named,
-          now,
-          rules,
-        )}</div>`,
-    ),
+  const choices = [
+    who ? '<a href="?">everyone</a>' : '<b>everyone</b>',
+    ...WHO.map((one) => (one === who ? `<b>${one}</b>` : `<a href="?who=${one.toLowerCase()}">${one}</a>`)),
   ];
   return [
     top(said, 'plain', numbers, { problems }),
+    '<p class="note">What every runner and person is working on, by track. Read across a row to see where each issue in a track stands; a card moves right as its work moves on.</p>',
     heading('Board'),
     `<p class="note">${html(colours)} Blocked work stays in its column and says why. Waiting shows the next ${NEXT} of each track.</p>`,
-    filter,
-    WHO.map((who) => `<i id="who-${who.toLowerCase()}"></i>`).join(''),
-    ...boards,
+    `<p class="note">Show: ${choices.join(' · ')}. Direct is plan work held by a person or a session, not a runner.</p>`,
+    board(all, titles(found), now, rules, problems.length > 0),
   ].join('');
 }

@@ -34,3 +34,40 @@ test('time colours stay off until a step has enough measured times, so a guess n
   assert.deepEqual(limits({ working: few, review: [] }), {});
   assert.deepEqual(limits({ working: [...few, 10], review: [] }).working, { amber: 10, red: 20, n: MIN_SAMPLES });
 });
+
+test('a Praxis run that ends in an outcome the page does not map stays on the board as stopped, never dropped', () => {
+  const { work } = gather(
+    {
+      praxis: {
+        generated_utc: at,
+        rows: [
+          {
+            table: 'run',
+            item: 'system-ops#5',
+            outcome: 'lease_lost',
+            started_at: '2026-12-26T18:00:00Z',
+            ended_at: '2026-12-26T18:30:00Z',
+          },
+          {
+            table: 'run',
+            item: 'system-ops#6',
+            outcome: 'something_new',
+            started_at: '2026-12-26T18:00:00Z',
+            ended_at: '2026-12-26T18:30:00Z',
+          },
+        ],
+      },
+      gen: {},
+      shipru: {},
+      ledger: {},
+    },
+    now,
+  );
+  assert.deepEqual(
+    work.map((one) => [one.key, one.step]),
+    [
+      ['system-ops#5', 'stopped'],
+      ['system-ops#6', 'stopped'],
+    ],
+  );
+});
