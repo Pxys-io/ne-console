@@ -42,7 +42,7 @@ export async function read(s3: S3 | undefined): Promise<Read> {
   };
 }
 
-export function page(found: Read, components: string, now: Date): string {
+export function page(found: Read, components: string, now: Date, work = ''): string {
   const check = (id: string): Json => found.checks.find((one) => one.id === id)?.found ?? {};
   // A missing or out-of-date health record is not known, never 'answering' and never 'not answering'.
   const state = verdictOf(check('gen_health'), now);
@@ -159,6 +159,7 @@ export function page(found: Read, components: string, now: Date): string {
     }),
     `<div class="charts">${chart}</div>`,
     `<h2>Conversation tests that failed on the newest build</h2>${tests}`,
+    work ? `<h2>Gen's work in flight</h2>${work}` : '',
     `<h2>Gen's checks</h2>${checks(found.checks, now)}`,
     components ? `<h2>Components</h2>${components}` : '',
   ].join('');

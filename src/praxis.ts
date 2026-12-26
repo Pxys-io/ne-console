@@ -132,7 +132,7 @@ export function alertSaid(message: string): [Cell, Cell] {
   return [wrong || whole, step ? { text: step.replace(/[;:] .*$/, '.'), more: whole } : ''];
 }
 
-export function page(found: Read, components: string, now: Date): string {
+export function page(found: Read, components: string, now: Date, work = ''): string {
   if (found.problem) return verdict(found.problem, 'unknown');
   const state = builderState(found, now);
   const praxisRead = { problem: state.problem };
@@ -265,6 +265,7 @@ export function page(found: Read, components: string, now: Date): string {
     `<h2>By model family</h2>${families}${meterLine}`,
     `<h2>Latest ${RUNS} runs, by issue</h2>${runs}`,
     `<h2>Shipru</h2><p>Its models and today's work. How it compares with Praxis on the same issues is on the Compare page.</p>${shipru}`,
+    work ? `<h3>Shipru's work in flight</h3>${work}` : '',
     components ? `<h2>Components</h2>${components}` : '',
   ].join('');
 }

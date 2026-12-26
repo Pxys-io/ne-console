@@ -23,6 +23,7 @@ import { page as router, read as routes } from './router.ts';
 import { bucket, type S3 } from './s3.ts';
 import { text } from './text.ts';
 import { meters } from './usage.ts';
+import { page as board, read as inFlight, slice } from './work.ts';
 
 export type Log = (event: string, fields?: Record<string, unknown>) => void;
 /** The path the console is served under on its host, such as `/next`; empty at the root. */
@@ -93,6 +94,11 @@ const OWN: Record<string, (records: Records, at: Date, log: Log) => Promise<stri
     log('plan', { read: found.problem === undefined });
     return plan(found, at);
   },
+  work: async (records, at, log) => {
+    const found = await recent(records, 'work', at, () => inFlight(records.s3, records.sources.shipru));
+    log('work', { sources: Object.values(found).filter((one) => Object.keys(one).length > 0).length });
+    return board(found, at);
+  },
   delivery: async (records, at, log) => {
     const found = await recent(records, 'delivery', at, () => work(records.s3));
     log('delivery', { repos: found.lines.length });
@@ -103,8 +109,9 @@ const OWN: Record<string, (records: Records, at: Date, log: Log) => Promise<stri
       recent(records, 'gen', at, () => genRead(records.s3)),
       recent(records, 'components', at, () => record(records.s3, records.components, 'table of components')),
     ]);
+    const flight = await recent(records, 'work', at, () => inFlight(records.s3, records.sources.shipru));
     log('gen', { checks: found.checks.length, calls: found.usage.length });
-    return gen(found, components(parts, ['Gen'], at), at);
+    return gen(found, components(parts, ['Gen'], at), at, slice(flight, 'Gen', at));
   },
   router: async (records, at, log) => {
     const [found, parts] = await Promise.all([
@@ -124,8 +131,9 @@ const OWN: Record<string, (records: Records, at: Date, log: Log) => Promise<stri
       recent(records, 'praxis', at, () => builder(records.s3, records.sources.shipru)),
       recent(records, 'components', at, () => record(records.s3, records.components, 'table of components')),
     ]);
+    const flight = await recent(records, 'work', at, () => inFlight(records.s3, records.sources.shipru));
     log('praxis', { read: found.problem === undefined });
-    return praxis(found, components(parts, ['Praxis'], at), at);
+    return praxis(found, components(parts, ['Praxis'], at), at, slice(flight, 'Shipru', at));
   },
   compare: async (records, at, log) => {
     const [found, past] = await Promise.all([

@@ -17,6 +17,7 @@ export const MENU: Menu = {
     // Temporary, for the week the two run side by side; deleted with src/compare.ts once it is decided.
     { slug: 'compare', title: 'Shipru vs Praxis', group: 'Products' },
     { slug: 'plan', title: 'Plan', group: 'Organisation' },
+    { slug: 'work', title: 'Work', group: 'Organisation' },
     { slug: 'delivery', title: 'Delivery', group: 'Organisation' },
     { slug: 'costs', title: 'Costs', group: 'Organisation' },
     { slug: 'platform', title: 'Platform', group: 'Organisation' },
