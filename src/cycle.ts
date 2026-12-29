@@ -17,9 +17,7 @@ export type Entry = {
   track: string;
   state: State;
   closed: number | undefined;
-  milestoned: number | undefined;
-  added: boolean;
-};
+} & ({ added: true; milestoned: number } | { added: false; milestoned: number | undefined });
 /** `due` is the plan's last day, a Pacific calendar date (YYYY-MM-DD), as the milestone gives it. */
 export type Plan = { name: string; starts: number; due: string; entries: Entry[] };
 export type Plans = { plans: Plan[]; problem?: string };
@@ -117,16 +115,13 @@ export function plans(found: Json | undefined, now: Date, maxMs: number): Plans 
     keys.add(`item ${item}`);
     keys.add(address);
     seen.set(name, keys);
-    plan.entries.push({
-      item,
-      title,
-      url: link.href,
-      track: track ?? '',
-      state,
-      closed,
-      milestoned,
-      added: row.added,
-    });
+    const entry = { item, title, url: link.href, track: track ?? '', state, closed };
+    if (row.added) {
+      if (milestoned === undefined) return fail('has an added issue with no addition time');
+      plan.entries.push({ ...entry, added: true, milestoned });
+    } else {
+      plan.entries.push({ ...entry, added: false, milestoned });
+    }
     byName.set(name, plan);
   }
   const all = [...byName.values()].sort((a, b) => a.starts - b.starts);
