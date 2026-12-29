@@ -124,6 +124,20 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     })
     .sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.share - b.share);
   const done = finished(expected);
+  const addedRows = [...added]
+    .sort((a, b) => time(b.milestoned_at) - time(a.milestoned_at))
+    .map((row) => {
+      const key = text(row.track);
+      const at = time(row.milestoned_at);
+      return {
+        cells: [
+          link(row, named(row)),
+          key ? (titles.get(key) ?? key) : 'No track: its parent is not a track',
+          at ? `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : '–',
+          text(row.state) || '–',
+        ] as Cell[],
+      };
+    });
   return {
     tile: {
       label: "Week's plan score",
@@ -134,6 +148,10 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
       '',
+    )}${heading('Added this week')}<p class="note">${html('Added after the plan started, counted apart and not in the score.')}</p>${table(
+      ['Issue', 'Track', 'Added on', 'State'],
+      addedRows,
+      'Nothing was added after the plan started.',
     )}`,
   };
 }

@@ -248,3 +248,63 @@ test('an item whose GitHub blockers have all closed no longer reads as waiting, 
   assert.doesNotMatch(html, /issues\/8"[^>]*>blocked by b#8 \(open\), b#9/);
   assert.doesNotMatch(html, /a#2<\/td><td>waits for/);
 });
+
+test('every added issue of the plan in force is listed newest first with its track and UTC time, apart from the score', () => {
+  const row = (item: string, of: string, added: boolean, milestoned_at: string, state = 'open') => ({
+    table: 'cycle',
+    milestone: '7-day plan 2026-12-28',
+    starts: '2026-12-28T16:00:00Z',
+    due: '2027-01-04T07:59:59Z',
+    item,
+    title: `Issue ${item}`,
+    url: `https://github.com/example/plans/issues/${item.split('#')[1]}`,
+    track: of,
+    state,
+    milestoned_at,
+    added,
+  });
+  const html = page(
+    {
+      ledger,
+      plan: {
+        generated_utc: at,
+        rows: [
+          { ...track('plans#1', '2027-01-03'), title: 'Plan track one' },
+          item('a#1', 'plans#1', 'in progress', 1),
+        ],
+      },
+      week: {
+        generated_utc: at,
+        rows: [
+          row('a#1', 'plans#1', false, '2026-12-28T15:00:00Z', 'finished'),
+          row('a#2', 'plans#1', true, '2026-12-28T17:05:00Z'),
+          row('a#3', 'plans#1', true, '2026-12-29T09:30:00Z', 'finished'),
+          { ...row('a#9', 'plans#1', true, '2026-12-30T10:00:00Z'), starts: '2027-01-04T17:00:00Z' },
+        ],
+      },
+    },
+    now,
+  );
+  const added = html.slice(html.indexOf('>Added this week<'));
+  assert.match(html, /; 2 added/);
+  assert.match(added, /counted apart and not in the score/);
+  assert.match(added, /<a href="https:\/\/github\.com\/example\/plans\/issues\/2"[^>]*>Issue a#2<\/a>/);
+  assert.match(added, /Plan track one/);
+  assert.match(added, /2026-12-29 09:30 UTC/);
+  assert.match(added, /<td>finished<\/td>/);
+  assert.ok(added.indexOf('Issue a#3') < added.indexOf('Issue a#2'));
+  assert.doesNotMatch(added, /a#9/);
+  assert.doesNotMatch(added, /Issue a#1/);
+  const empty = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [track('plans#1', '')] },
+      week: {
+        generated_utc: at,
+        rows: [row('a#1', 'plans#1', false, '2026-12-28T15:00:00Z')],
+      },
+    },
+    now,
+  );
+  assert.match(empty, /Nothing was added after the plan started\./);
+});
