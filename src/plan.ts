@@ -76,7 +76,11 @@ const percent = (part: number, whole: number): string => (whole ? `${Math.round(
  * score is the share of them closed as completed. One closed as not planned stays expected; one added later is
  * counted apart, so the score cannot be raised by adding easy work or lowered by dropping hard work.
  */
-export function week(found: Json | undefined, titles: Map<string, string>, now: Date): { tile: Tile; html: string } {
+export function week(
+  found: Json | undefined,
+  titles: Map<string, string>,
+  now: Date,
+): { tile: Tile; previous: string; html: string } {
   const record = fresh(found, now, PLAN_MAX_MS, "week's plan record", { rows: 'list' });
   const rows = list(record.value.rows).filter((row) => row.table === 'cycle');
   // The plan in force is the newest that has started; next week's, made early, waits for its start.
@@ -87,6 +91,7 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     const why = record.problem ?? "No week's plan has started.";
     return {
       tile: { label: "Week's plan score", value: '–', note: why, tone: 'unknown' },
+      previous: '',
       html: `${heading("This week's plan")}<p class="note">${html(`Not known: ${why}`)}</p>`,
     };
   }
@@ -124,12 +129,34 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     })
     .sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.share - b.share);
   const done = finished(expected);
+  // The plan before this one is the latest that started earlier; the ledger keeps the newest two.
+  const earlier = rows.map((row) => time(row.starts)).filter((at) => at > 0 && at < starts);
+  const previousStarts = earlier.length ? Math.max(...earlier) : undefined;
+  const previousPlan = previousStarts === undefined ? [] : rows.filter((row) => time(row.starts) === previousStarts);
+  const previousExpected = previousPlan.filter((row) => row.added !== true);
+  const previousDone = finished(previousExpected);
+  const previous = previousPlan.length
+    ? table(
+        ["Last week's plan", 'Finished', 'Score'],
+        [
+          {
+            cells: [
+              text(previousPlan[0]?.milestone),
+              `${previousDone} of ${previousExpected.length} expected finished`,
+              `${previousDone}/${previousExpected.length} (${percent(previousDone, previousExpected.length)})`,
+            ],
+          },
+        ],
+        '',
+      )
+    : '';
   return {
     tile: {
       label: "Week's plan score",
       value: percent(done, expected.length),
       note: `${done} of ${expected.length} expected finished${due ? `; ${ended ? 'ended' : 'ends'} ${due}` : ''}; ${added.length} added`,
     },
+    previous,
     html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
@@ -292,6 +319,7 @@ export function page(found: Read, now: Date): string {
 
   return [
     top(said, tone, numbers, { problems: [plan.problem, ledger.problem, unbalanced] }),
+    plan7.previous,
     '<p class="note">The plan: each track (one goal, an issue in the plan repository) with its items done, in progress and next. Tracks are listed in your order of priority (Rank); a track with no rank is not in that order and comes last, by due date. A red row is past due or not moving.</p>',
     plan7.html,
     wrongRows.length ? `${heading('What is wrong')}${table(['What', 'Why', 'Who', 'Until'], wrongRows, '')}` : '',
