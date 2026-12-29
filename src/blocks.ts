@@ -163,9 +163,6 @@ export const usd = (value: number | null | undefined): string => {
   return `${whole < 0 ? '-' : ''}$${Math.abs(whole).toLocaleString('en-US')}`;
 };
 export const day = (at: Date): string => at.toISOString().slice(0, 10);
-const PT_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
-/** A moment's Pacific calendar day, YYYY-MM-DD. */
-export const pacificDay = (at: Date): string => PT_DATE.format(at);
 /** A code name read aloud, with the code kept after it for search: "Sleeve top10 (r:sleeve_top10)". */
 export const plain = (code: string): string => {
   const words = code
@@ -178,7 +175,7 @@ export const plain = (code: string): string => {
 /** A usage day's Pacific date at its end: a day runs 7 PM to 7 PM PT and its row is named by its start, so a reader goes by its end. */
 export const usageEnd = (row: { day_end?: unknown; day?: unknown }): string => {
   const at = Date.parse(String(row.day_end ?? ''));
-  return Number.isNaN(at) ? String(row.day ?? '') : pacificDay(new Date(at));
+  return Number.isNaN(at) ? String(row.day ?? '') : PT_DATE.format(new Date(at));
 };
 /** Past this, the newest full usage day is late: the next one is due 70 minutes after each day ends. */
 const USAGE_LATE_MS = 26 * 3_600_000;
@@ -196,3 +193,4 @@ export const usageDay = (row: { day_end?: unknown; day?: unknown }, now: Date): 
   const late = now.getTime() - at > USAGE_LATE_MS;
   return { said: `the day ending ${when}${late ? ' (late)' : ''}`, late };
 };
+const PT_DATE = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });

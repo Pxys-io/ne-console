@@ -43,15 +43,7 @@ export function line(title: string, series: Series[], unit = '', marks: Mark[] =
     .map((one, index) => {
       const colour = one.colour ?? COLOURS[index % COLOURS.length];
       const d = one.points.map(([day, value], at) => `${at ? 'L' : 'M'}${x(day).toFixed(1)},${y(value).toFixed(1)}`);
-      // A path with one point is only a move command, so mark the point itself.
-      const dot =
-        one.points.length === 1
-          ? (() => {
-              const [day, value] = one.points[0] as [string, number];
-              return `<circle cx="${x(day).toFixed(1)}" cy="${y(value).toFixed(1)}" r="${index ? 2.5 : 3.5}" fill="${colour}"/>`;
-            })()
-          : '';
-      return `<path d="${d.join('')}" fill="none" stroke="${colour}" stroke-width="${index ? 1.2 : 2}"/>${dot}`;
+      return `<path d="${d.join('')}" fill="none" stroke="${colour}" stroke-width="${index ? 1.2 : 2}"/>`;
     })
     .join('');
   const zero =
