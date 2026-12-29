@@ -3,9 +3,10 @@
  * its items are that issue's sub-issues; the hourly issue ledger publishes them with each item's state, so "done" is
  * the ledger's done: closed with proof.
  */
-import { type Cell, day, heading, type Tile, type Tone, table, top, utcMinute, verdict, worst } from './blocks.ts';
+import { type Cell, day, heading, type Tile, type Tone, table, top, verdict, worst } from './blocks.ts';
+import { current, type Entry, ended as over, plans, WEEK } from './cycle.ts';
 import { html } from './page.ts';
-import { time as date, fresh, type Json, json, list, num, standing, text } from './record.ts';
+import { fresh, type Json, json, list, num, standing, text } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** The ledger's verdict: whether its books balance. */
@@ -14,8 +15,6 @@ export const LEDGER = 'ops/checks/issue-ledger/latest.json';
 export const PLAN = 'ops/checks/issue-ledger/rows.json';
 /** The ledger runs hourly; past two hours its plan is not known. */
 export const PLAN_MAX_MS = 2 * 3_600_000;
-/** The week's plans: each issue on a plan milestone, whether it was added after the plan started and its state. */
-export const WEEK = 'ops/checks/issue-ledger/cycle.json';
 const WEEK_MS = 7 * 86_400_000;
 const NOW_SHOWN = 2;
 
@@ -41,16 +40,9 @@ const blockedBy = (row: Json): Cell => {
   return `waits for ${text(row.waits_for) || 'something not named'}`;
 };
 const named = (row: Json): string => text(row.title) || text(row.item) || text(row.track);
-const time = (value: unknown): number => date(value)?.getTime() ?? 0;
-
-// The ledger's ISO timestamps carry an explicit offset. Date accepts rolled-over days, so check the calendar day
-// before applying the offset (which may legitimately change the UTC day).
-const cycleTime = (value: unknown): Date | undefined => {
-  const iso = text(value);
-  const stamp = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(iso);
-  if (!stamp || stamp[0] !== iso) return undefined;
-  const calendar = date(`${stamp[1]}T00:00:00Z`);
-  return calendar && day(calendar) === stamp[1] ? date(iso) : undefined;
+const time = (value: unknown): number => {
+  const at = new Date(text(value)).getTime();
+  return Number.isNaN(at) ? 0 : at;
 };
 
 function tracks(rows: Json[], now: Date): Track[] {
@@ -78,75 +70,43 @@ function tracks(rows: Json[], now: Date): Track[] {
 
 const percent = (part: number, whole: number): string => (whole ? `${Math.round((100 * part) / whole)}%` : '–');
 
-/** The plan in force, its score by track, and the issues added after it started. */
+/**
+ * The newest week's plan and its score: expected issues are those on the plan's milestone when it started, and the
+ * score is the share of them closed as completed. One closed as not planned stays expected; one added later is
+ * counted apart, so the score cannot be raised by adding easy work or lowered by dropping hard work.
+ */
 export function week(found: Json | undefined, titles: Map<string, string>, now: Date): { tile: Tile; html: string } {
-  const unknown = (why: string): { tile: Tile; html: string } => ({
-    tile: { label: "Week's plan score", value: '–', note: why, tone: 'unknown' },
-    html: `${heading("This week's plan")}<p class="note">${html(`Not known: ${why}`)}</p>`,
-  });
-  const record = fresh(found, now, PLAN_MAX_MS, "week's plan record", { rows: 'list' });
-  if (record.problem) return unknown(record.problem);
+  const read = plans(found, now, PLAN_MAX_MS);
   // The plan in force is the newest that has started; next week's, made early, waits for its start.
-  let starts: Date | undefined;
-  let plan: Json[] = [];
-  for (const row of list(record.value.rows)) {
-    const at = cycleTime(row.starts);
-    if (row.table !== 'cycle' || !at) return unknown('A cycle row lacks a valid start.');
-    if (at > now || (starts && at < starts)) continue;
-    if (!starts || at > starts) {
-      starts = at;
-      plan = [];
-    }
-    plan.push(row);
+  const { plan } = current(read, now);
+  if (read.problem || plan === undefined) {
+    const why = read.problem ?? "No week's plan has started.";
+    return {
+      tile: { label: "Week's plan score", value: '–', note: why, tone: 'unknown' },
+      html: `${heading("This week's plan")}<p class="note">${html(`Not known: ${why}`)}</p>`,
+    };
   }
-  if (!starts) return unknown("No week's plan has started.");
-
-  const name = text(plan[0]?.milestone);
-  const dueAt = cycleTime(plan[0]?.due);
-  if (!name.trim() || !dueAt) return unknown('The plan lacks a valid milestone or due date.');
-  const due = day(dueAt);
-  const ended = dueAt < now;
-  const trackLabel = (key: string): string => (key ? (titles.get(key) ?? key) : 'No track: its parent is not a track');
-  const expected: Json[] = [];
-  const added: { at: Date; issue: Cell; track: string; state: string }[] = [];
-  const groups = new Map<string, { mine: Json[]; added: number }>();
-  for (const row of plan) {
-    if (typeof row.added !== 'boolean') return unknown('A cycle row lacks a valid added flag.');
-    if (row.track !== null && !text(row.track).trim()) return unknown('A cycle row lacks a valid track.');
-    const state = row.state;
-    if (state !== 'open' && state !== 'finished' && state !== 'not planned') {
-      return unknown('A cycle row lacks a valid state.');
-    }
-    const key = text(row.track);
-    const group = groups.get(key) ?? { mine: [], added: 0 };
-    groups.set(key, group);
-    if (row.added) {
-      const issue = text(row.title).trim() || text(row.item).trim();
-      const url = text(row.url);
-      const at = cycleTime(row.milestoned_at);
-      if (!issue || !url.startsWith('https://') || !URL.canParse(url) || !at) {
-        return unknown('An added issue lacks a valid name, HTTPS link or addition time.');
-      }
-      added.push({ at, issue: { text: issue, href: url }, track: key, state });
-      group.added++;
-    } else {
-      expected.push(row);
-      group.mine.push(row);
-    }
-  }
-  const finished = (some: Json[]): number => some.filter((row) => row.state === 'finished').length;
+  const { name, starts, due, entries } = plan;
+  const expected = entries.filter((row) => !row.added);
+  const added = entries.filter((row) => row.added);
+  const finished = (some: Entry[]): number => some.filter((row) => row.state === 'finished').length;
+  const dropped = (some: Entry[]): number => some.filter((row) => row.state === 'not planned').length;
+  const ended = over(plan, now);
+  const groups = new Map<string, Entry[]>();
+  for (const row of entries) groups.set(row.track, [...(groups.get(row.track) ?? []), row]);
   const trackRows = [...groups.entries()]
-    .map(([key, { mine, added }]) => {
+    .map(([key, some]) => {
+      const mine = some.filter((row) => !row.added);
       const done = finished(mine);
       return {
         key,
         cells: [
-          trackLabel(key),
+          key ? (titles.get(key) ?? key) : 'No track: its parent is not a track',
           String(mine.length),
           String(done),
           percent(done, mine.length),
-          String(mine.filter((row) => row.state === 'not planned').length),
-          String(added),
+          String(dropped(mine)),
+          String(some.length - mine.length),
         ] as Cell[],
         tone: (key ? 'plain' : 'unknown') as Tone,
         share: mine.length ? done / mine.length : 1,
@@ -158,18 +118,12 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     tile: {
       label: "Week's plan score",
       value: percent(done, expected.length),
-      note: `${done} of ${expected.length} expected finished; ${ended ? 'ended' : 'ends'} ${due}; ${added.length} added`,
+      note: `${done} of ${expected.length} expected finished${due ? `; ${ended ? 'ended' : 'ends'} ${due}` : ''}; ${added.length} added`,
     },
-    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${utcMinute(starts)} UTC, ${ended ? 'ended' : 'due'} ${due}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
+    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
       '',
-    )}${heading('Added this week')}<p class="note">${html('Issues put on the plan after it started are counted apart and not in the score.')}</p>${table(
-      ['Issue', 'Track', 'Added on', 'State'],
-      added
-        .sort((a, b) => b.at.getTime() - a.at.getTime())
-        .map(({ at, issue, track, state }) => ({ cells: [issue, trackLabel(track), `${utcMinute(at)} UTC`, state] })),
-      'Nothing was added after the plan started.',
     )}`,
   };
 }

@@ -3,9 +3,9 @@
  * and what it waited for, and each Shipru run on it with the minutes of each stage. It reads the ledger's paths and
  * plan rows and Shipru's issue rows, and keeps no copy; the same text is what /text/work?item= gives Neo.
  */
-import { type Cell, heading, table, utcMinute, verdict } from './blocks.ts';
+import { type Cell, heading, table, verdict } from './blocks.ts';
 import { html } from './page.ts';
-import { fresh, type Json, json, list, num, text, time } from './record.ts';
+import { fresh, type Json, json, list, num, text } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** Every move of each plan item and each recently moved one, written by the hourly issue ledger. */
@@ -25,6 +25,10 @@ export async function read(s3: S3 | undefined): Promise<Json> {
   return s3 === undefined ? {} : json(s3, PATHS);
 }
 
+const when = (value: unknown): string => {
+  const at = Date.parse(text(value));
+  return Number.isNaN(at) ? '–' : new Date(at).toISOString().slice(0, 16).replace('T', ' ');
+};
 const linked = (value: unknown): Cell => {
   const url = text(value);
   return url.startsWith('https://') ? { text: url.replace('https://github.com/', ''), href: url } : url || '–';
@@ -67,7 +71,7 @@ export function page(paths: Json, ledger: Json, shipru: Json, key: string, now: 
       ['When', 'From', 'To', 'Who', 'Waits for', 'Evidence'],
       mine.map((row) => ({
         cells: [
-          utcMinute(time(row.at)),
+          when(row.at),
           text(row.from) || '–',
           text(row.to) || '–',
           text(row.owner) || '–',
@@ -88,10 +92,10 @@ export function page(paths: Json, ledger: Json, shipru: Json, key: string, now: 
       ],
       runs.map((row) => ({
         cells: [
-          utcMinute(time(row.taken)),
+          when(row.taken),
           text(row.stage) || '–',
           ...STAGES.map((stage) => String(num(row[`${stage}_minutes`]) ?? '–')),
-          utcMinute(time(row.ended)),
+          when(row.ended),
           linked(row.pull),
           text(row.trouble) || '–',
         ],
