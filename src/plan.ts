@@ -3,7 +3,7 @@
  * its items are that issue's sub-issues; the hourly issue ledger publishes them with each item's state, so "done" is
  * the ledger's done: closed with proof.
  */
-import { type Cell, day, heading, type Tile, type Tone, table, top, verdict, worst } from './blocks.ts';
+import { type Cell, day, heading, pacificDay, type Tile, type Tone, table, top, verdict, worst } from './blocks.ts';
 import { line } from './chart.ts';
 import { html } from './page.ts';
 import { fresh, type Json, json, list, num, standing, text } from './record.ts';
@@ -71,8 +71,6 @@ function tracks(rows: Json[], now: Date): Track[] {
 }
 
 const percent = (part: number, whole: number): string => (whole ? `${Math.round((100 * part) / whole)}%` : '–');
-const PACIFIC_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
-const pacificDay = (at: Date): string => PACIFIC_DAY.format(at);
 const daysBetween = (from: string, to: string): string[] => {
   const start = Date.parse(`${from}T00:00:00Z`);
   const end = Date.parse(`${to}T00:00:00Z`);
@@ -136,18 +134,27 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     .sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.share - b.share);
   const done = finished(expected);
   const startDay = pacificDay(new Date(starts));
-  const dueDay = dueAt ? pacificDay(new Date(dueAt)) : '';
+  const dueDay = dueAt > 0 ? pacificDay(new Date(dueAt)) : '';
   const today = pacificDay(now);
-  const days = dueDay ? daysBetween(startDay, dueDay) : [];
-  let chart = '';
-  if (days.length > 0) {
+  const days = dueAt > 0 && dueDay ? daysBetween(startDay, dueDay) : [];
+  const expectedFinished = expected.filter((row) => row.state === 'finished');
+  const closed = expectedFinished.map((row) => time(row.closed_at));
+  const undated = closed.filter((at) => at <= 0).length;
+  let chart: string;
+  if (dueAt <= 0 || !dueDay) {
+    chart = `<p class="note">${html('Burn-up not known: the plan has no valid due date.')}</p>`;
+  } else if (dueAt < starts || days.length === 0) {
+    chart = `<p class="note">${html('Burn-up not known: the due date is before the start.')}</p>`;
+  } else if (undated > 0) {
+    chart = `<p class="note">${html(`Burn-up not known: ${undated} finished expected row${undated === 1 ? '' : 's'} ${undated === 1 ? 'has' : 'have'} no valid closed_at.`)}</p>`;
+  } else {
     let lastDay = dueDay;
     if (today < dueDay) lastDay = today;
-    const closed = expected.filter((row) => row.state === 'finished').map((row) => time(row.closed_at));
-    const closedDays = closed.filter((at) => at > 0).map((at) => pacificDay(new Date(at)));
-    const undated = closed.filter((at) => at <= 0).length;
+    const closedDays = closed.map((at) => pacificDay(new Date(at)));
+    // A close after the last plotted day still counts at the last point, so the chart ends at the tile's count.
     const finishedBy = (day: string): number =>
-      closedDays.filter((closedDay) => closedDay <= day).length + (day === lastDay ? undated : 0);
+      closedDays.filter((closedDay) => closedDay <= day).length +
+      (day === lastDay ? closedDays.filter((closedDay) => closedDay > lastDay).length : 0);
     const span = days.length - 1;
     const pace = (index: number): number => (span ? (expected.length * index) / span : expected.length);
     const finishedPoints: [string, number][] = days

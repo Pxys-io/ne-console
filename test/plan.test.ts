@@ -299,3 +299,119 @@ test('the week burn-up ends its finished line at today with the tile count, leav
   assert.equal((paths[1] ?? '').split(/[ML]/).length - 1, 7);
   assert.match(text(html), /3 of 4 finished by 2026-12-31; the straight pace needs 2\n/);
 });
+
+test('a finished expected row without a valid closed_at leaves the burn-up not known, not counted today', () => {
+  const html = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [] },
+      week: {
+        generated_utc: at,
+        rows: [
+          {
+            table: 'cycle',
+            milestone: '7-day plan 2026-12-28',
+            starts: '2026-12-28T16:00:00Z',
+            due: '2027-01-04T07:59:59Z',
+            item: 'a#1',
+            title: 'a#1',
+            track: 'plans#1',
+            state: 'finished',
+            added: false,
+          },
+        ],
+      },
+    },
+    now,
+  );
+  assert.match(html, /Burn-up not known/);
+  assert.doesNotMatch(html, /<svg /);
+  assert.doesNotMatch(text(html), /finished by/);
+});
+
+test('a finished issue after the due day still ends the burn-up at the tile count', () => {
+  const html = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [] },
+      week: {
+        generated_utc: at,
+        rows: [
+          {
+            table: 'cycle',
+            milestone: '7-day plan 2026-12-14',
+            starts: '2026-12-14T17:00:00Z',
+            due: '2026-12-21T07:59:59Z',
+            item: 'a#1',
+            title: 'a#1',
+            track: 'plans#1',
+            state: 'finished',
+            closed_at: '2026-12-23T18:00:00Z',
+            added: false,
+          },
+        ],
+      },
+    },
+    now,
+  );
+  assert.match(html, /1 of 1 expected finished/);
+  assert.match(text(html), /1 of 1 finished by 2026-12-20; the straight pace needs 1\n/);
+});
+
+test('a missing, invalid or reversed due date reports that the burn-up is not known', () => {
+  for (const due of [undefined, 'not-a-date', '2026-12-27T07:59:59Z']) {
+    const html = page(
+      {
+        ledger,
+        plan: { generated_utc: at, rows: [] },
+        week: {
+          generated_utc: at,
+          rows: [
+            {
+              table: 'cycle',
+              milestone: '7-day plan 2026-12-28',
+              starts: '2026-12-28T16:00:00Z',
+              due,
+              item: 'a#1',
+              title: 'a#1',
+              track: 'plans#1',
+              state: 'open',
+              added: false,
+            },
+          ],
+        },
+      },
+      now,
+    );
+    assert.match(html, /Burn-up not known/);
+  }
+});
+
+test('on the first Pacific day a finished point is drawn, not only an invisible move', () => {
+  const html = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [] },
+      week: {
+        generated_utc: at,
+        rows: [
+          {
+            table: 'cycle',
+            milestone: '7-day plan 2026-12-28',
+            starts: '2026-12-28T16:00:00Z',
+            due: '2027-01-04T07:59:59Z',
+            item: 'a#1',
+            title: 'a#1',
+            track: 'plans#1',
+            state: 'finished',
+            closed_at: '2026-12-28T17:00:00Z',
+            added: false,
+          },
+        ],
+      },
+    },
+    now,
+  );
+  assert.match(html, /<circle /);
+  assert.match(text(html), /1 of 1 finished by 2026-12-28; the straight pace needs 0\n/);
+});
