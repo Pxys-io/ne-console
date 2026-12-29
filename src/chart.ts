@@ -19,14 +19,21 @@ const PAD = { left: 44, right: 8, top: 8, bottom: 20 };
 const number = (value: number, unit: string): string =>
   `${Math.abs(value) >= 100 || Number.isInteger(value) ? Math.round(value) : value.toFixed(1)}${unit}`;
 
-/** `unit` follows each number, such as `%`. `fromZero` false fits the scale to the values, for counts that move little. A chart with no point at all says so instead of drawing axes. */
-export function line(title: string, series: Series[], unit = '', marks: Mark[] = [], fromZero = true): string {
+/** `unit` follows each number, such as `%`. `fromZero` false fits the scale to the values, for counts that move little. `minDays` is the fewest days drawn rather than listed. A chart with no point at all says so instead of drawing axes. */
+export function line(
+  title: string,
+  series: Series[],
+  unit = '',
+  marks: Mark[] = [],
+  fromZero = true,
+  minDays = MIN_DAYS,
+): string {
   const drawn = series.filter((one) => one.points.length > 0);
   if (drawn.length === 0) return `<figure><figcaption>${html(title)}</figcaption><p>No points yet.</p></figure>`;
   const days = [...new Set(drawn.flatMap((one) => one.points.map(([day]) => day)))].sort();
   // A line through fewer than a week of days says less than the numbers do: list them until there are enough.
-  if (days.length < MIN_DAYS)
-    return `<figure><figcaption>${html(title)}</figcaption><p>${days.length} day${days.length === 1 ? '' : 's'} so far; the line starts at ${MIN_DAYS}.</p><ul>${drawn
+  if (days.length < minDays)
+    return `<figure><figcaption>${html(title)}</figcaption><p>${days.length} day${days.length === 1 ? '' : 's'} so far; the line starts at ${minDays}.</p><ul>${drawn
       .map(
         (one) =>
           `<li>${html(one.name)}: ${one.points.map(([day, value]) => `${html(day)} ${html(number(value, unit))}`).join(', ')}</li>`,
@@ -43,7 +50,11 @@ export function line(title: string, series: Series[], unit = '', marks: Mark[] =
     .map((one, index) => {
       const colour = one.colour ?? COLOURS[index % COLOURS.length];
       const d = one.points.map(([day, value], at) => `${at ? 'L' : 'M'}${x(day).toFixed(1)},${y(value).toFixed(1)}`);
-      return `<path d="${d.join('')}" fill="none" stroke="${colour}" stroke-width="${index ? 1.2 : 2}"/>`;
+      const point = one.points.length === 1 ? one.points[0] : undefined;
+      const dot = point
+        ? `<circle cx="${x(point[0]).toFixed(1)}" cy="${y(point[1]).toFixed(1)}" r="${index ? 2.5 : 3.5}" fill="${colour}"/>`
+        : '';
+      return `<path d="${d.join('')}" fill="none" stroke="${colour}" stroke-width="${index ? 1.2 : 2}"/>${dot}`;
     })
     .join('');
   const zero =
