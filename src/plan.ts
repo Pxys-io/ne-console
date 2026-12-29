@@ -45,8 +45,6 @@ const time = (value: unknown): number => {
   const at = new Date(text(value)).getTime();
   return Number.isNaN(at) ? 0 : at;
 };
-// Dates are read and written again, never passed through as given.
-const utcTime = (at: number): string => `${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 function tracks(rows: Json[], now: Date): Track[] {
   const today = day(now);
@@ -97,11 +95,10 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
   const finished = (some: Json[]): number => some.filter((row) => row.state === 'finished').length;
   const dropped = (some: Json[]): number => some.filter((row) => row.state === 'not planned').length;
   const name = text(plan[0]?.milestone);
+  // Dates are read and written again, never passed through as given.
   const dueAt = time(plan[0]?.due);
   const due = dueAt ? new Date(dueAt).toISOString().slice(0, 10) : '';
   const ended = dueAt > 0 && dueAt < now.getTime();
-  const trackLabel = (key: string): string => (key ? (titles.get(key) ?? key) : 'No track: its parent is not a track');
-  const addedNote = 'Added after the plan started, counted apart and not in the score.';
   const groups = new Map<string, Json[]>();
   for (const row of plan) {
     const key = text(row.track);
@@ -114,7 +111,7 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
       return {
         key,
         cells: [
-          trackLabel(key),
+          key ? (titles.get(key) ?? key) : 'No track: its parent is not a track',
           String(mine.length),
           String(done),
           percent(done, mine.length),
@@ -127,29 +124,16 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     })
     .sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.share - b.share);
   const done = finished(expected);
-  const addedRows = [...added]
-    .sort((a, b) => time(b.milestoned_at) - time(a.milestoned_at))
-    .map((row) => {
-      const key = text(row.track);
-      const at = time(row.milestoned_at);
-      return {
-        cells: [link(row, named(row)), trackLabel(key), at ? utcTime(at) : '–', text(row.state) || '–'] as Cell[],
-      };
-    });
   return {
     tile: {
       label: "Week's plan score",
       value: percent(done, expected.length),
       note: `${done} of ${expected.length} expected finished${due ? `; ${ended ? 'ended' : 'ends'} ${due}` : ''}; ${added.length} added`,
     },
-    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${utcTime(starts)}${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. ${addedNote} ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
+    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
       '',
-    )}${heading('Added this week')}<p class="note">${html(addedNote)}</p>${table(
-      ['Issue', 'Track', 'Added on', 'State'],
-      addedRows,
-      'Nothing was added after the plan started.',
     )}`,
   };
 }
