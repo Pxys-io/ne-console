@@ -17,7 +17,8 @@ const row = (item: string, more: Record<string, unknown> = {}) => ({
   added: false,
   ...more,
 });
-const read = (...rows: unknown[]) => plans({ generated_utc: at, rows }, now);
+const MAX = 2 * 3_600_000;
+const read = (...rows: unknown[]) => plans({ generated_utc: at, rows }, now, MAX);
 
 test("a record the ledger's contract doesn't allow is not known as a whole, never scored in part", () => {
   const bad: [string, unknown[]][] = [
@@ -35,11 +36,20 @@ test("a record the ledger's contract doesn't allow is not known as a whole, neve
     ['closed after the record was written', [row('a#1', { state: 'finished', closed_at: '2026-12-28T17:59:00Z' })]],
     ['an unknown state', [row('a#1', { state: 'done' })]],
     ['a blank track', [row('a#1', { track: ' ' })]],
+    ['hour 24', [row('a#1', { starts: '2026-12-28T24:00:00Z' })]],
+    ['a time without seconds', [row('a#1', { starts: '2026-12-28T16:00Z' })]],
+    ['a row that is not an object', [row('a#1'), null]],
+    ['a row of another table', [row('a#1'), { table: 'track' }]],
+    ['a link that is not a string', [row('a#1', { url: 5 })]],
+    ['a link with no host', [row('a#1', { url: 'https://' })]],
+    ['one issue twice, once with a fragment', [row('a#1'), row('b#1', { url: `${row('a#1').url}#x` })]],
   ];
+  assert.ok(plans({ rows: [row('a#1')] }, now, MAX).problem, 'no time it was written');
   for (const [why, rows] of bad) {
     const found = read(...rows);
     assert.ok(found.problem, why);
     assert.equal(found.plans.length, 0, why);
+    assert.doesNotMatch(found.problem ?? '', /a#|b#|other|7-day/, `${why}: the reason repeats a value from the record`);
   }
 });
 

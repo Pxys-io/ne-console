@@ -76,7 +76,7 @@ const percent = (part: number, whole: number): string => (whole ? `${Math.round(
  * counted apart, so the score cannot be raised by adding easy work or lowered by dropping hard work.
  */
 export function week(found: Json | undefined, titles: Map<string, string>, now: Date): { tile: Tile; html: string } {
-  const read = plans(found, now);
+  const read = plans(found, now, PLAN_MAX_MS);
   // The plan in force is the newest that has started; next week's, made early, waits for its start.
   const { plan } = current(read, now);
   if (read.problem || plan === undefined) {

@@ -4,10 +4,9 @@
  * valid plan is lives in one place. Anything the ledger's contract does not allow makes the whole record not known,
  * with the reason: a page never scores a partial or ambiguous plan.
  */
-import { fresh, type Json, list, text } from './record.ts';
+import { fresh, type Json, text } from './record.ts';
 
 export const WEEK = 'ops/checks/issue-ledger/cycle.json';
-const WEEK_MAX_MS = 2 * 3_600_000;
 const STATES = ['open', 'finished', 'not planned'] as const;
 export type State = (typeof STATES)[number];
 /** One issue on a plan. Times are epoch milliseconds. */
@@ -25,9 +24,10 @@ export type Entry = {
 export type Plan = { name: string; starts: number; due: string; entries: Entry[] };
 export type Plans = { plans: Plan[]; problem?: string };
 
-// A full RFC 3339 instant: a real calendar date, a time and an offset. A bare date, or anything else that
-// JavaScript happens to parse, is refused.
-const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+// A full RFC 3339 instant: a real calendar date, hours, minutes and seconds in range, and an offset. A bare date, a
+// time without seconds, hour 24, or anything else that JavaScript happens to parse is refused.
+const CLOCK = '(?:[01]\\d|2[0-3]):[0-5]\\d';
+const INSTANT = new RegExp(`^(\\d{4})-(\\d{2})-(\\d{2})T${CLOCK}:[0-5]\\d(?:\\.\\d+)?(?:Z|[+-]${CLOCK})$`);
 export const instant = (value: unknown): number | undefined => {
   const found = typeof value === 'string' ? INSTANT.exec(value) : null;
   if (!found) return undefined;
@@ -53,42 +53,68 @@ export const ended = (plan: Plan, now: Date): boolean => pacific(now) > plan.due
 const optional = (value: unknown): number | undefined | false =>
   value === null || value === undefined ? undefined : (instant(value) ?? false);
 
-/** Each plan in the record, oldest first, or the reason the record can't be trusted. */
-export function plans(found: Json | undefined, now: Date): Plans {
-  const record = fresh(found, now, WEEK_MAX_MS, "week's plan record", { rows: 'list' });
+// A link is an https URL with a host; two links name one issue when their host and path agree.
+const issueLink = (value: unknown): string | undefined | false => {
+  if (value === null || value === undefined || value === '') return undefined;
+  if (typeof value !== 'string') return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && url.hostname ? `${url.hostname}${url.pathname.replace(/\/+$/, '')}` : false;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Each plan in the record, oldest first, or the reason the record can't be trusted. `maxMs` is the ledger's freshness
+ * limit, which its caller owns. A reason names the row by its position, never by a value from the record.
+ */
+export function plans(found: Json | undefined, now: Date, maxMs: number): Plans {
+  const record = fresh(found, now, maxMs, "week's plan record", { rows: 'list' });
   if (record.problem) return { plans: [], problem: record.problem };
-  const read = instant(record.value.generated_utc) ?? now.getTime();
   const fail = (why: string): Plans => ({ plans: [], problem: `The week's plan record ${why}.` });
+  const read = instant(record.value.generated_utc);
+  if (read === undefined) return fail('has no valid time it was written');
   const byName = new Map<string, Plan>();
-  for (const row of list(record.value.rows)) {
-    if (row.table !== 'cycle') continue;
-    const name = text(row.milestone).trim();
-    const item = text(row.item).trim();
-    if (!name || !item) return fail('has a row with no milestone or no item');
+  const seen = new Map<string, Set<string>>();
+  const rows: unknown[] = Array.isArray(record.value.rows) ? record.value.rows : [];
+  for (const [at, raw] of rows.entries()) {
+    const n = `row ${at + 1}`;
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw) || (raw as Json).table !== 'cycle')
+      return fail(`has ${n} that is not a plan row`);
+    const row = raw as Json;
+    const name = typeof row.milestone === 'string' ? row.milestone.trim() : '';
+    const item = typeof row.item === 'string' ? row.item.trim() : '';
+    if (!name || !item) return fail(`has ${n} with no milestone or no item`);
     const starts = instant(row.starts);
     const due = calendar(row.due);
     const closed = optional(row.closed_at);
     const milestoned = optional(row.milestoned_at);
     const state = STATES.find((one) => one === row.state);
-    const url = text(row.url);
+    const link = issueLink(row.url);
     const track = row.track ?? null;
     if (starts === undefined || due === undefined || due < pacific(starts))
-      return fail(`has a bad start or due date on ${item}`);
-    if (state === undefined || typeof row.added !== 'boolean') return fail(`has a bad state or added flag on ${item}`);
-    if (closed === false || milestoned === false) return fail(`has a bad date on ${item}`);
+      return fail(`has a bad start or due date in ${n}`);
+    if (state === undefined || typeof row.added !== 'boolean') return fail(`has a bad state or added flag in ${n}`);
+    if (closed === false || milestoned === false) return fail(`has a bad date in ${n}`);
     if ((state === 'open') !== (closed === undefined))
-      return fail(`has ${item} ${state} and a close time that disagree`);
-    if (closed !== undefined && closed > read) return fail(`has ${item} closed after the record was written`);
-    if (url && !url.startsWith('https://')) return fail(`has a link on ${item} that is not https`);
-    if (track !== null && (typeof track !== 'string' || !track.trim())) return fail(`has a bad track on ${item}`);
+      return fail(`has a state and a close time that disagree in ${n}`);
+    if (closed !== undefined && closed > read) return fail(`has a close after the record was written in ${n}`);
+    if (link === false) return fail(`has a link that is not an https address in ${n}`);
+    if (track !== null && (typeof track !== 'string' || !track.trim())) return fail(`has a bad track in ${n}`);
+    if (row.title !== undefined && row.title !== null && typeof row.title !== 'string')
+      return fail(`has a bad title in ${n}`);
     const plan = byName.get(name) ?? { name, starts, due, entries: [] };
-    if (plan.starts !== starts || plan.due !== due) return fail(`gives ${name} two different start or due dates`);
-    if (plan.entries.some((one) => one.item === item || (url !== '' && one.url === url)))
-      return fail(`lists ${item} twice in ${name}`);
+    if (plan.starts !== starts || plan.due !== due) return fail(`gives one plan two start or due dates in ${n}`);
+    const keys = seen.get(name) ?? new Set<string>();
+    if (keys.has(`item ${item}`) || (link && keys.has(`link ${link}`))) return fail(`lists one issue twice in ${n}`);
+    keys.add(`item ${item}`);
+    if (link) keys.add(`link ${link}`);
+    seen.set(name, keys);
     plan.entries.push({
       item,
       title: text(row.title),
-      url,
+      url: link ? (row.url as string) : '',
       track: track ?? '',
       state,
       closed,
