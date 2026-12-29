@@ -4,6 +4,7 @@
  * the ledger's done: closed with proof.
  */
 import { type Cell, day, heading, type Tile, type Tone, table, top, verdict, worst } from './blocks.ts';
+import { line } from './chart.ts';
 import { html } from './page.ts';
 import { fresh, type Json, json, list, num, standing, text } from './record.ts';
 import type { S3 } from './s3.ts';
@@ -70,6 +71,16 @@ function tracks(rows: Json[], now: Date): Track[] {
 }
 
 const percent = (part: number, whole: number): string => (whole ? `${Math.round((100 * part) / whole)}%` : '–');
+const PACIFIC_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' });
+const pacificDay = (at: Date): string => PACIFIC_DAY.format(at);
+const daysBetween = (from: string, to: string): string[] => {
+  const start = Date.parse(`${from}T00:00:00Z`);
+  const end = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return [];
+  const out: string[] = [];
+  for (let at = start; at <= end; at += 86_400_000) out.push(new Date(at).toISOString().slice(0, 10));
+  return out;
+};
 
 /**
  * The newest week's plan and its score: expected issues are those on the plan's milestone when it started, and the
@@ -124,13 +135,40 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
     })
     .sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.share - b.share);
   const done = finished(expected);
+  const startDay = pacificDay(new Date(starts));
+  const dueDay = dueAt ? pacificDay(new Date(dueAt)) : '';
+  const today = pacificDay(now);
+  const days = dueDay ? daysBetween(startDay, dueDay) : [];
+  let chart = '';
+  if (days.length > 0) {
+    let lastDay = dueDay;
+    if (today < dueDay) lastDay = today;
+    const closed = expected.filter((row) => row.state === 'finished').map((row) => time(row.closed_at));
+    const closedDays = closed.filter((at) => at > 0).map((at) => pacificDay(new Date(at)));
+    const undated = closed.filter((at) => at <= 0).length;
+    const finishedBy = (day: string): number =>
+      closedDays.filter((closedDay) => closedDay <= day).length + (day === lastDay ? undated : 0);
+    const span = days.length - 1;
+    const pace = (index: number): number => (span ? (expected.length * index) / span : expected.length);
+    const finishedPoints: [string, number][] = days
+      .filter((day) => day <= lastDay)
+      .map((day) => [day, finishedBy(day)]);
+    const pacePoints: [string, number][] = days.map((day, index) => [day, pace(index)]);
+    const lastFinished = finishedPoints.at(-1)?.[1] ?? 0;
+    const paceNow = pace(Math.max(0, days.indexOf(lastDay)));
+    const need = Math.round(paceNow * 10) / 10;
+    chart = `<div class="charts">${line("Week's plan burn-up: expected issues finished by day", [
+      { name: 'Finished', points: finishedPoints },
+      { name: 'Straight pace', points: pacePoints },
+    ])}</div><p class="note">${html(`${lastFinished} of ${expected.length} finished by ${lastDay}; the straight pace needs ${need}`)}</p>`;
+  }
   return {
     tile: {
       label: "Week's plan score",
       value: percent(done, expected.length),
       note: `${done} of ${expected.length} expected finished${due ? `; ${ended ? 'ended' : 'ends'} ${due}` : ''}; ${added.length} added`,
     },
-    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
+    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${chart}${table(
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
       '',

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { page } from '../src/plan.ts';
+import { text } from '../src/text.ts';
 
 const GOOD = '#d7f5dd';
 const now = new Date('2026-12-28T18:00:00Z');
@@ -247,4 +248,54 @@ test('an item whose GitHub blockers have all closed no longer reads as waiting, 
   assert.match(html, /<summary>blocked by 2 open issues<\/summary>blocked by b#8 \(open\), b#9 \(open\)/);
   assert.doesNotMatch(html, /issues\/8"[^>]*>blocked by b#8 \(open\), b#9/);
   assert.doesNotMatch(html, /a#2<\/td><td>waits for/);
+});
+
+test('the week burn-up ends its finished line at today with the tile count, leaves later days empty, and gives the pace in text', () => {
+  const later = new Date('2026-12-31T18:00:00Z');
+  const atLater = new Date(later.getTime() - 600_000).toISOString();
+  const ledgerLater = {
+    status: 'ok',
+    ran_at: atLater,
+    valid_until: new Date(later.getTime() + 3_600_000).toISOString(),
+  };
+  const row = (item: string, state: string, closed_at?: string, added = false) => ({
+    table: 'cycle',
+    milestone: '7-day plan 2026-12-28',
+    starts: '2026-12-28T16:00:00Z',
+    due: '2027-01-04T07:59:59Z',
+    item,
+    title: item,
+    track: 'plans#1',
+    state,
+    added,
+    closed_at,
+  });
+  const html = page(
+    {
+      ledger: ledgerLater,
+      plan: { generated_utc: atLater, rows: [] },
+      week: {
+        generated_utc: atLater,
+        rows: [
+          // Closed late on 12-28 in Pacific time, not on 12-29 UTC.
+          row('a#1', 'finished', '2026-12-29T02:00:00Z'),
+          row('a#2', 'finished', '2026-12-31T05:00:00Z'),
+          row('a#3', 'finished', '2026-12-31T20:00:00Z'),
+          row('a#4', 'open'),
+          row('added', 'finished', '2026-12-29T18:00:00Z', true),
+        ],
+      },
+    },
+    later,
+  );
+  assert.match(html, /3 of 4 expected finished/);
+  assert.match(html, /<svg /);
+  const paths = [...html.matchAll(/<path d="([^"]+)"/g)].map((match) => match[1] ?? '');
+  assert.equal(paths.length, 2);
+  // Finished runs 12-28 through today (12-31), four days, and stops there rather than drawing flat to 01-03.
+  assert.equal((paths[0] ?? '').split(/[ML]/).length - 1, 4);
+  assert.match(paths[0] ?? '', /L338\.0,46\.0$/);
+  // The straight pace covers all seven days through the due date.
+  assert.equal((paths[1] ?? '').split(/[ML]/).length - 1, 7);
+  assert.match(text(html), /3 of 4 finished by 2026-12-31; the straight pace needs 2\n/);
 });
