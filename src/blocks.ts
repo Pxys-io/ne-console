@@ -163,6 +163,8 @@ export const usd = (value: number | null | undefined): string => {
   return `${whole < 0 ? '-' : ''}$${Math.abs(whole).toLocaleString('en-US')}`;
 };
 export const day = (at: Date): string => at.toISOString().slice(0, 10);
+/** A moment in UTC, to the minute. */
+export const utcMinute = (at: Date | undefined): string => at?.toISOString().slice(0, 16).replace('T', ' ') ?? '–';
 /** A code name read aloud, with the code kept after it for search: "Sleeve top10 (r:sleeve_top10)". */
 export const plain = (code: string): string => {
   const words = code
