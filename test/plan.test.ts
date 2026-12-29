@@ -73,7 +73,16 @@ test('a dropped item neither counts as planned nor as done', () => {
       },
       week: {
         generated_utc: at,
-        rows: [{ table: 'cycle', starts: '2026-12-28T16:00:00Z', track: 'plans#1', state: 'open', added: false }],
+        rows: [
+          {
+            table: 'cycle',
+            milestone: '7-day plan 2026-12-28',
+            starts: '2026-12-28T16:00:00Z',
+            track: 'plans#1',
+            state: 'open',
+            added: false,
+          },
+        ],
       },
     },
     now,
@@ -176,6 +185,56 @@ test("the week's score counts an issue closed as not planned as expected and lea
   assert.match(html, /plans#1<\/td><td>2<\/td><td>1<\/td><td>50%<\/td><td>1<\/td><td>1<\/td>/);
   assert.match(html, /No track: its parent is not a track/);
   assert.doesNotMatch(html, /next &lt;b&gt;week/);
+});
+
+test("the previous plan's final score is left out when absent and otherwise counts the latest earlier plan without added rows", () => {
+  const row = (milestone: string, starts: string, item: string, state: string, added = false) => ({
+    table: 'cycle',
+    milestone,
+    starts,
+    due: '2027-01-04T07:59:59Z',
+    item,
+    title: item,
+    track: 'plans#1',
+    state,
+    added,
+  });
+  const html = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [track('plans#1', '2027-01-03'), item('a#1', 'plans#1', 'in progress', 1)] },
+      week: {
+        generated_utc: at,
+        rows: [
+          row('older plan', '2026-12-14T17:00:00Z', 'o#1', 'finished'),
+          row('last week <b>plan</b>', '2026-12-21T16:00:00Z', 'p#1', 'finished'),
+          row('last week <b>plan</b>', '2026-12-21T16:00:00Z', 'p#2', 'finished'),
+          row('last week <b>plan</b>', '2026-12-21T16:00:00Z', 'p#3', 'not planned'),
+          row('last week <b>plan</b>', '2026-12-21T16:00:00Z', 'p#4', 'finished', true),
+          row('this week', '2026-12-28T16:00:00Z', 'c#1', 'open'),
+          row('next week', '2027-01-04T17:00:00Z', 'n#1', 'finished'),
+        ],
+      },
+    },
+    now,
+  );
+  assert.match(html, /Last week&#39;s plan/);
+  assert.match(html, /last week &#60;b&#62;plan&#60;\/b&#62;/);
+  assert.match(html, /2 of 3 expected finished/);
+  assert.match(html, /2\/3 \(67%\)/);
+  assert.doesNotMatch(html, /older plan/);
+  const alone = page(
+    {
+      ledger,
+      plan: { generated_utc: at, rows: [] },
+      week: {
+        generated_utc: at,
+        rows: [row('this week', '2026-12-28T16:00:00Z', 'c#1', 'open')],
+      },
+    },
+    now,
+  );
+  assert.doesNotMatch(alone, /Last week/);
 });
 
 test("a plan past its due date with no later one started reads as ended, and a ledger value can't add markup", () => {
