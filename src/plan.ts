@@ -45,6 +45,27 @@ const time = (value: unknown): number => {
   const at = new Date(text(value)).getTime();
   return Number.isNaN(at) ? 0 : at;
 };
+// The ledger writes plan starts as RFC 3339 timestamps; a date-only or impossible value is not a start.
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
+const startAt = (value: unknown): number | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const found = RFC3339.exec(value);
+  if (found === null) return undefined;
+  const year = Number(found[1]);
+  const month = Number(found[2]);
+  const dateOfMonth = Number(found[3]);
+  const hour = Number(found[4]);
+  const minute = Number(found[5]);
+  const second = Number(found[6]);
+  if (year < 1 || hour > 23 || minute > 59 || second > 59) return undefined;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, dateOfMonth);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== dateOfMonth) {
+    return undefined;
+  }
+  const at = Date.parse(value.toUpperCase());
+  return Number.isNaN(at) ? undefined : at;
+};
 
 function tracks(rows: Json[], now: Date): Track[] {
   const today = day(now);
@@ -80,12 +101,15 @@ const dropped = (some: Json[]): number => some.filter((row) => row.state === 'no
 /** Whether a plan's rows identify it and carry every field its score needs. */
 function checkPlan(rows: Json[]): { name: string } | { why: string } {
   const names = new Set(rows.map((row) => text(row.milestone)));
-  if (names.size !== 1 || [...names][0] === '') return { why: 'the plan has no single milestone name' };
+  const [name] = names;
+  if (names.size !== 1 || name === undefined || name.trim() === '') {
+    return { why: 'the plan has no single milestone name' };
+  }
   if (!rows.every((row) => typeof row.added === 'boolean')) return { why: 'the plan has rows without an added flag' };
   if (!rows.every((row) => CYCLE_STATES.has(text(row.state)))) {
     return { why: 'the plan has rows without a recognized state' };
   }
-  return { name: [...names][0] as string };
+  return { name };
 }
 
 /**
@@ -101,7 +125,7 @@ export function week(
 ): { tile: Tile; previous: string; html: string; problem?: string } {
   const record = fresh(found, now, PLAN_MAX_MS, "week's plan record", { rows: 'list' });
   const cycleRows = list(record.value.rows);
-  const malformed = cycleRows.find((row) => row.table !== 'cycle' || time(row.starts) <= 0);
+  const malformed = cycleRows.find((row) => row.table !== 'cycle' || startAt(row.starts) === undefined);
   if (record.problem || malformed !== undefined) {
     const why = record.problem ?? "The week's plan record has a row that is not a cycle row or has no valid start.";
     return {
@@ -113,7 +137,8 @@ export function week(
   }
   const byStart = new Map<number, Json[]>();
   for (const row of cycleRows) {
-    const at = time(row.starts);
+    const at = startAt(row.starts);
+    if (at === undefined) continue;
     byStart.set(at, [...(byStart.get(at) ?? []), row]);
   }
   // The plan in force is the newest that has started; next week's, made early, waits for its start.
@@ -144,19 +169,25 @@ export function week(
     } else {
       const previousExpected = expectedOf(previousRows);
       const previousDone = finished(previousExpected);
-      previous = table(
-        ["Last week's plan", 'Finished', 'Score'],
-        [
-          {
-            cells: [
-              previousCheck.name,
-              `${previousDone} of ${previousExpected.length} expected finished`,
-              `${previousDone}/${previousExpected.length} (${percent(previousDone, previousExpected.length)})`,
-            ],
-          },
-        ],
-        '',
-      );
+      if (previousExpected.length === 0) {
+        previousProblem = "The previous plan's score is not known: it has no expected rows.";
+        previous = table(
+          ["Last week's plan", 'Finished', 'Score'],
+          [{ cells: [previousCheck.name, '0 of 0 expected finished', 'Not known'], tone: 'unknown' }],
+          '',
+        );
+      } else {
+        const previousFigure: Tile = {
+          label: "Last week's plan",
+          value: `${previousDone}/${previousExpected.length} (${percent(previousDone, previousExpected.length)})`,
+          note: `${previousDone} of ${previousExpected.length} expected finished`,
+        };
+        previous = table(
+          [previousFigure.label, 'Finished', 'Score'],
+          [{ cells: [previousCheck.name, previousFigure.note ?? '', previousFigure.value] }],
+          '',
+        );
+      }
     }
   }
   const currentCheck = checkPlan(plan);
