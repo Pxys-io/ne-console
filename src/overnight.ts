@@ -3,7 +3,7 @@
  * recovered, and the pull requests merged since then by repository. Both come from rolling 24-hour files that two
  * hourly checks write; a file that is missing or over three hours old reads not known, never "nothing happened".
  */
-import { type Cell, table } from './blocks.ts';
+import { type Cell, pacificDay, table } from './blocks.ts';
 import { nextStep } from './faults.ts';
 import { html } from './page.ts';
 import { closes } from './praxis.ts';
@@ -28,7 +28,7 @@ export async function read(s3: S3 | undefined): Promise<Read> {
 
 /** The last 7 PM Pacific at or before `now`: when the night, and Praxis's day, began. */
 export function since(now: Date): number {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(now);
+  const today = pacificDay(now);
   const back = (days: number) =>
     new Date(Date.parse(`${today}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
   const tonight = closes(back(1));

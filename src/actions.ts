@@ -2,6 +2,7 @@
  * The asks waiting on the operator, read from the open-asks check's record in S3. The check lists every open ask
  * issue and measures its closing condition; this only shows that list. Nothing here touches the database or GitHub.
  */
+import { pacificDay } from './blocks.ts';
 import { away, html } from './page.ts';
 import { head, type Json, problem, type Record_, text } from './record.ts';
 
@@ -20,7 +21,7 @@ const OUTCOME: Record<string, string> = {
  * yet waiting on anyone; a row without a date, or with one that is not a date, is due now.
  */
 export function split(rows: Json[], now: Date): { now: Json[]; later: Json[] } {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(now);
+  const today = pacificDay(now);
   const later = (row: Json): boolean => /^\d{4}-\d{2}-\d{2}$/.test(text(row.due)) && text(row.due) > today;
   return { now: rows.filter((row) => !later(row)), later: rows.filter(later) };
 }

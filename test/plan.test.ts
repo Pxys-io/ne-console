@@ -280,7 +280,7 @@ test('the week burn-up ends its finished line at today with the tile count, leav
           // Closed late on 12-28 in Pacific time, not on 12-29 UTC.
           row('a#1', 'finished', '2026-12-29T02:00:00Z'),
           row('a#2', 'finished', '2026-12-31T05:00:00Z'),
-          row('a#3', 'finished', '2026-12-31T20:00:00Z'),
+          row('a#3', 'finished', '2026-12-31T17:00:00Z'),
           row('a#4', 'open'),
           row('added', 'finished', '2026-12-29T18:00:00Z', true),
         ],
@@ -297,4 +297,46 @@ test('the week burn-up ends its finished line at today with the tile count, leav
   // The straight pace covers all seven days through the due date.
   assert.equal((paths[1] ?? '').split(/[ML]/).length - 1, 7);
   assert.match(text(html), /3 of 4 finished by 2026-12-31; the straight pace needs 2\n/);
+});
+
+test('a finish after the due day or after now leaves the burn-up unknown instead of extending it or plotting it early', () => {
+  const cycle = (nowAt: Date, due: string, closed_at: string) => {
+    const atNow = new Date(nowAt.getTime() - 600_000).toISOString();
+    const ledgerNow = {
+      status: 'ok',
+      ran_at: atNow,
+      valid_until: new Date(nowAt.getTime() + 3_600_000).toISOString(),
+    };
+    const row = (item: string, state: string) => ({
+      table: 'cycle',
+      milestone: '7-day plan',
+      starts: '2026-12-28T16:00:00Z',
+      due,
+      item,
+      title: item,
+      track: 'plans#1',
+      state,
+      added: false,
+      ...(state === 'finished' ? { closed_at } : {}),
+    });
+    return page(
+      {
+        ledger: ledgerNow,
+        plan: { generated_utc: atNow, rows: [] },
+        week: { generated_utc: atNow, rows: [row('late', 'finished'), row('open', 'open')] },
+      },
+      nowAt,
+    );
+  };
+  // A close on January 6, after the January 3 Pacific due day, must not move the right edge or be backdated.
+  const late = cycle(new Date('2027-01-07T18:00:00Z'), '2027-01-04T07:59:59Z', '2027-01-06T18:00:00Z');
+  assert.match(late, /1 of 2 expected finished/);
+  assert.match(text(late), /Burn-up not known: 1 finished expected row was finished after the plan's due date/);
+  assert.doesNotMatch(late, /<svg /);
+  assert.doesNotMatch(text(late), /finished by 2027-01-06/);
+  // A close later the same Pacific day than the read time is still in the future.
+  const future = cycle(new Date('2026-12-31T18:00:00Z'), '2027-01-04T07:59:59Z', '2026-12-31T20:00:00Z');
+  assert.match(text(future), /Burn-up not known: 1 finished expected row has a closed_at in the future/);
+  assert.doesNotMatch(future, /<svg /);
+  assert.doesNotMatch(text(future), /finished by 2026-12-31/);
 });
