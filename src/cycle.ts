@@ -17,9 +17,7 @@ export type Entry = {
   track: string;
   state: State;
   closed: number | undefined;
-  milestoned: number | undefined;
-  added: boolean;
-};
+} & ({ added: true; milestoned: number } | { added: false; milestoned: number | undefined });
 /** `due` is the plan's last day, a Pacific calendar date (YYYY-MM-DD), as the milestone gives it. */
 export type Plan = { name: string; starts: number; due: string; entries: Entry[] };
 export type Plans = { plans: Plan[]; problem?: string };
@@ -54,12 +52,12 @@ const optional = (value: unknown): number | undefined | false =>
   value === null || value === undefined ? undefined : (instant(value) ?? false);
 
 // A link is an https URL with a host; two links name one issue when their host and path agree.
-const issueLink = (value: unknown): string | undefined | false => {
+const issueLink = (value: unknown): URL | undefined | false => {
   if (value === null || value === undefined || value === '') return undefined;
   if (typeof value !== 'string') return false;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && url.hostname ? `${url.hostname}${url.pathname.replace(/\/+$/, '')}` : false;
+    return url.protocol === 'https:' && url.hostname && !url.username && !url.password ? url : false;
   } catch {
     return false;
   }
@@ -91,7 +89,7 @@ export function plans(found: Json | undefined, now: Date, maxMs: number): Plans 
     const milestoned = optional(row.milestoned_at);
     const state = STATES.find((one) => one === row.state);
     const link = issueLink(row.url);
-    const track = row.track ?? null;
+    const track = row.track;
     if (starts === undefined || due === undefined || due < pacific(starts)) return fail('has a bad start or due date');
     if (state === undefined || typeof row.added !== 'boolean') return fail('has a bad state or added flag');
     if (closed === false || milestoned === false) return fail('has a bad date');
@@ -103,20 +101,18 @@ export function plans(found: Json | undefined, now: Date, maxMs: number): Plans 
     const plan = byName.get(name) ?? { name, starts, due, entries: [] };
     if (plan.starts !== starts || plan.due !== due) return fail('gives one plan two start or due dates');
     const keys = seen.get(name) ?? new Set<string>();
-    if (keys.has(`item ${item}`) || (link && keys.has(`link ${link}`))) return fail('lists one issue twice');
+    const address = link ? `link ${link.hostname}${link.pathname.replace(/\/+$/, '')}` : undefined;
+    if (keys.has(`item ${item}`) || (address && keys.has(address))) return fail('lists one issue twice');
     keys.add(`item ${item}`);
-    if (link) keys.add(`link ${link}`);
+    if (address) keys.add(address);
     seen.set(name, keys);
-    plan.entries.push({
-      item,
-      title: text(row.title),
-      url: link ? (row.url as string) : '',
-      track: track ?? '',
-      state,
-      closed,
-      milestoned,
-      added: row.added,
-    });
+    const entry = { item, title: text(row.title), url: link?.href ?? '', track: track ?? '', state, closed };
+    if (row.added) {
+      if (!link || milestoned === undefined) return fail('has an added issue with no link or addition time');
+      plan.entries.push({ ...entry, added: true, milestoned });
+    } else {
+      plan.entries.push({ ...entry, added: false, milestoned });
+    }
     byName.set(name, plan);
   }
   const all = [...byName.values()].sort((a, b) => a.starts - b.starts);

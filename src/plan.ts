@@ -3,7 +3,7 @@
  * its items are that issue's sub-issues; the hourly issue ledger publishes them with each item's state, so "done" is
  * the ledger's done: closed with proof.
  */
-import { type Cell, day, heading, type Tile, type Tone, table, top, verdict, worst } from './blocks.ts';
+import { type Cell, day, heading, type Tile, type Tone, table, top, utcMinute, verdict, worst } from './blocks.ts';
 import { current, type Entry, ended as over, plans, WEEK } from './cycle.ts';
 import { html } from './page.ts';
 import { fresh, type Json, json, list, num, standing, text } from './record.ts';
@@ -88,7 +88,8 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
   }
   const { name, starts, due, entries } = plan;
   const expected = entries.filter((row) => !row.added);
-  const added = entries.filter((row) => row.added);
+  const added = entries.filter((row) => row.added).sort((a, b) => b.milestoned - a.milestoned);
+  const trackLabel = (key: string): string => (key ? (titles.get(key) ?? key) : 'No track: its parent is not a track');
   const finished = (some: Entry[]): number => some.filter((row) => row.state === 'finished').length;
   const dropped = (some: Entry[]): number => some.filter((row) => row.state === 'not planned').length;
   const ended = over(plan, now);
@@ -101,7 +102,7 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
       return {
         key,
         cells: [
-          key ? (titles.get(key) ?? key) : 'No track: its parent is not a track',
+          trackLabel(key),
           String(mine.length),
           String(done),
           percent(done, mine.length),
@@ -120,10 +121,21 @@ export function week(found: Json | undefined, titles: Map<string, string>, now: 
       value: percent(done, expected.length),
       note: `${done} of ${expected.length} expected finished${due ? `; ${ended ? 'ended' : 'ends'} ${due}` : ''}; ${added.length} added`,
     },
-    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${new Date(starts).toISOString().slice(0, 16).replace('T', ' ')} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. Added: put on the plan after it started, counted apart and not in the score. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
+    html: `${heading(`${ended ? 'The last plan, ended' : "This week's plan"}: ${name}`)}<p class="note">${html(`Started ${utcMinute(starts)} UTC${due ? `, ${ended ? 'ended' : 'due'} ${due}` : ''}${ended ? ', and no later plan has started' : ''}. Expected: on the plan when it started. Finished: closed as completed; one closed as not planned stays expected and unfinished. ${done} of ${expected.length} expected finished (${percent(done, expected.length)}); ${finished(added)} of ${added.length} added finished.`)}</p>${table(
       ['Track', 'Expected', 'Finished', 'Score', 'Not planned', 'Added'],
       trackRows.map(({ cells, tone }) => ({ cells, tone })),
       '',
+    )}${heading('Added this week')}<p class="note">${html('Issues put on the plan after it started are counted apart and not in the score.')}</p>${table(
+      ['Issue', 'Track', 'Added on', 'State'],
+      added.map((row) => ({
+        cells: [
+          { text: row.title.trim() || row.item, href: row.url },
+          trackLabel(row.track),
+          `${utcMinute(row.milestoned)} UTC`,
+          row.state,
+        ],
+      })),
+      'Nothing was added after the plan started.',
     )}`,
   };
 }

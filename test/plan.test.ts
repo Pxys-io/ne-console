@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { page } from '../src/plan.ts';
+import type { Json } from '../src/record.ts';
 
 const GOOD = '#d7f5dd';
 const now = new Date('2026-12-28T18:00:00Z');
@@ -153,19 +154,21 @@ test('tracks follow the priority order, and an unranked track never jumps ahead 
   assert.ok(place('plans#3') < place('plans#2') && place('plans#2') < place('plans#1'));
 });
 
+const cycle = (n: number, fields: Json = {}): Json => ({
+  table: 'cycle',
+  milestone: '7-day plan 2026-12-28',
+  starts: '2026-12-28T16:00:00Z',
+  due: '2027-01-03',
+  item: `a#${n}`,
+  url: `https://github.com/example/a/issues/${n}`,
+  track: 'plans#1',
+  state: 'open',
+  closed_at: null,
+  added: false,
+  ...fields,
+});
+
 test("the week's score counts an issue closed as not planned as expected and leaves an added one out", () => {
-  const row = (item: string, of: string, state: string, added = false) => ({
-    table: 'cycle',
-    milestone: '7-day plan 2026-12-28',
-    starts: '2026-12-28T16:00:00Z',
-    due: '2027-01-03',
-    item,
-    title: item,
-    track: of || null,
-    state,
-    closed_at: state === 'open' ? null : '2026-12-28T17:00:00Z',
-    added,
-  });
   const html = page(
     {
       ledger,
@@ -173,17 +176,10 @@ test("the week's score counts an issue closed as not planned as expected and lea
       week: {
         generated_utc: at,
         rows: [
-          row('a#1', 'plans#1', 'finished'),
-          row('a#2', 'plans#1', 'not planned'),
-          row('a#3', 'plans#1', 'finished', true),
-          row('a#4', '', 'open'),
-          // Next week's plan, made early: not in force until it starts.
-          {
-            ...row('a#9', 'plans#1', 'finished'),
-            milestone: 'next <b>week</b>',
-            starts: '2027-01-04T17:00:00Z',
-            due: '2027-01-10',
-          },
+          cycle(1, { state: 'finished', closed_at: at }),
+          cycle(2, { state: 'not planned', closed_at: at }),
+          cycle(3, { state: 'finished', closed_at: at, added: true, milestoned_at: '2026-12-28T17:00:00Z' }),
+          cycle(4, { track: null }),
         ],
       },
     },
@@ -192,7 +188,70 @@ test("the week's score counts an issue closed as not planned as expected and lea
   assert.match(html, /1 of 3 expected finished \(33%\); 1 of 1 added finished/);
   assert.match(html, /plans#1<\/td><td>2<\/td><td>1<\/td><td>50%<\/td><td>1<\/td><td>1<\/td>/);
   assert.match(html, /No track: its parent is not a track/);
-  assert.doesNotMatch(html, /next &lt;b&gt;week/);
+});
+
+test("the added table matches the current plan's count and never presents an incomplete list as known", () => {
+  const render = (...rows: Json[]) =>
+    page(
+      {
+        ledger,
+        plan: { generated_utc: at, rows: [{ ...track('plans#1', '2027-01-03'), title: 'First & foremost' }] },
+        week: { generated_utc: at, rows },
+      },
+      now,
+    );
+  const expected = cycle(1);
+  const older = cycle(2, { added: true, milestoned_at: '2026-12-28T17:05:00Z', track: null });
+  const newer = cycle(3, {
+    added: true,
+    milestoned_at: '2026-12-28T09:10:00-08:00',
+    title: '<Fast & done>',
+    state: 'finished',
+    closed_at: at,
+  });
+  const previous = cycle(4, {
+    milestone: 'previous',
+    starts: '2026-12-21T16:00:00Z',
+    due: '2026-12-27',
+    added: true,
+    milestoned_at: '2026-12-22T17:00:00Z',
+  });
+  const next = cycle(5, { milestone: 'next', starts: '2027-01-04T17:00:00Z', due: '2027-01-10' });
+  const html = render(expected, older, next, newer, previous);
+  const added = /<\/table><h2>Added this week<\/h2><p class="note">([^<]*)<\/p><table>(.*?)<\/table>/.exec(html);
+  assert.match(added?.[1] ?? '', /counted apart and not in the score/);
+  assert.match(added?.[2] ?? '', /<th>Issue<\/th><th>Track<\/th><th>Added on<\/th><th>State<\/th>/);
+  const rows = [...(added?.[2] ?? '').matchAll(/<tr><td>(.*?)<\/tr>/g)];
+  assert.equal(rows.length, 2);
+  assert.match(
+    html,
+    new RegExp(`Week&#39;s plan score</span><small>0 of 1 expected finished;[^<]*; ${rows.length} added</small>`),
+  );
+  assert.match(
+    rows[0]?.[0] ?? '',
+    /href="https:\/\/github.com\/example\/a\/issues\/3"[^>]*>&#60;Fast &#38; done&#62;<\/a><\/td><td>First &#38; foremost<\/td><td>2026-12-28 17:10 UTC<\/td><td>finished<\/td>/,
+  );
+  assert.match(
+    rows[1]?.[0] ?? '',
+    /href="https:\/\/github.com\/example\/a\/issues\/2"[^>]*>a#2<\/a><\/td><td>No track: its parent is not a track<\/td><td>2026-12-28 17:05 UTC<\/td><td>open<\/td>/,
+  );
+  assert.match(render(expected), /Nothing was added after the plan started\./);
+
+  for (const fields of [
+    { url: undefined },
+    { url: 'https://' },
+    { milestoned_at: undefined },
+    { milestoned_at: '2026-02-30T17:00:00Z' },
+    { track: undefined },
+    { added: undefined },
+    { added: 'false' },
+  ]) {
+    const unknown = render(expected, { ...newer, ...fields });
+    const field = Object.keys(fields)[0];
+    assert.match(unknown, /<b>–<\/b><span>Week&#39;s plan score<\/span>/, field);
+    assert.match(unknown, /This week&#39;s plan<\/h2><p class="note">Not known:/, field);
+    assert.doesNotMatch(unknown, /Nothing was added|; \d+ added/, field);
+  }
 });
 
 test("a plan past its due date with no later one started reads as ended, and a ledger value can't add markup", () => {
