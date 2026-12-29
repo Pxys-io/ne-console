@@ -70,6 +70,13 @@ function tracks(rows: Json[], now: Date): Track[] {
 }
 
 const percent = (part: number, whole: number): string => (whole ? `${Math.round((100 * part) / whole)}%` : '–');
+const CYCLE_STATES = new Set(['open', 'finished', 'not planned']);
+// The one expected-row rule for every score: on the plan when it started is added false; added later is added true.
+const expectedOf = (rows: Json[]): Json[] => rows.filter((row) => row.added === false);
+const addedOf = (rows: Json[]): Json[] => rows.filter((row) => row.added === true);
+// A score needs every row to say whether it was added and which of the ledger's states it is in.
+const scorable = (rows: Json[]): boolean =>
+  rows.every((row) => typeof row.added === 'boolean' && CYCLE_STATES.has(text(row.state)));
 
 /**
  * The newest week's plan and its score: expected issues are those on the plan's milestone when it started, and the
@@ -95,8 +102,16 @@ export function week(
       html: `${heading("This week's plan")}<p class="note">${html(`Not known: ${why}`)}</p>`,
     };
   }
-  const expected = plan.filter((row) => row.added !== true);
-  const added = plan.filter((row) => row.added === true);
+  if (!scorable(plan)) {
+    const why = "This week's plan has rows with incomplete scoring fields.";
+    return {
+      tile: { label: "Week's plan score", value: '–', note: why, tone: 'unknown' },
+      previous: '',
+      html: `${heading("This week's plan")}<p class="note">${html(`Not known: ${why}`)}</p>`,
+    };
+  }
+  const expected = expectedOf(plan);
+  const added = addedOf(plan);
   const finished = (some: Json[]): number => some.filter((row) => row.state === 'finished').length;
   const dropped = (some: Json[]): number => some.filter((row) => row.state === 'not planned').length;
   const name = text(plan[0]?.milestone);
@@ -111,7 +126,7 @@ export function week(
   }
   const trackRows = [...groups.entries()]
     .map(([key, some]) => {
-      const mine = some.filter((row) => row.added !== true);
+      const mine = expectedOf(some);
       const done = finished(mine);
       return {
         key,
@@ -121,7 +136,7 @@ export function week(
           String(done),
           percent(done, mine.length),
           String(dropped(mine)),
-          String(some.length - mine.length),
+          String(addedOf(some).length),
         ] as Cell[],
         tone: (key ? 'plain' : 'unknown') as Tone,
         share: mine.length ? done / mine.length : 1,
@@ -133,23 +148,35 @@ export function week(
   const earlier = rows.map((row) => time(row.starts)).filter((at) => at > 0 && at < starts);
   const previousStarts = earlier.length ? Math.max(...earlier) : undefined;
   const previousPlan = previousStarts === undefined ? [] : rows.filter((row) => time(row.starts) === previousStarts);
-  const previousExpected = previousPlan.filter((row) => row.added !== true);
-  const previousDone = finished(previousExpected);
-  const previous = previousPlan.length
-    ? table(
+  const previousName = text(previousPlan[0]?.milestone);
+  const previousKnown =
+    previousPlan.length > 0 && previousPlan.every((row) => text(row.milestone) !== '') && scorable(previousPlan);
+  let previous = '';
+  if (previousPlan.length) {
+    if (previousKnown) {
+      const previousExpected = expectedOf(previousPlan);
+      const previousDone = finished(previousExpected);
+      previous = table(
         ["Last week's plan", 'Finished', 'Score'],
         [
           {
             cells: [
-              text(previousPlan[0]?.milestone),
+              previousName,
               `${previousDone} of ${previousExpected.length} expected finished`,
               `${previousDone}/${previousExpected.length} (${percent(previousDone, previousExpected.length)})`,
             ],
           },
         ],
         '',
-      )
-    : '';
+      );
+    } else {
+      previous = table(
+        ["Last week's plan", 'Finished', 'Score'],
+        [{ cells: [previousName || 'Not known', 'Not known', 'Not known'], tone: 'unknown' }],
+        '',
+      );
+    }
+  }
   return {
     tile: {
       label: "Week's plan score",

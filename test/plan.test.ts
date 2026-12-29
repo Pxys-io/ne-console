@@ -228,6 +228,50 @@ test("the previous plan's final score is the latest plan before the one in force
   assert.doesNotMatch(alone, /Last week/);
 });
 
+test('an incomplete previous plan row, or one with no milestone, reports unknown instead of a definitive score', () => {
+  const base = {
+    table: 'cycle',
+    milestone: 'last week',
+    starts: '2026-12-21T16:00:00Z',
+    due: '2026-12-28T07:59:59Z',
+    item: 'p#1',
+    title: 'p#1',
+    track: 'plans#1',
+    state: 'finished',
+    added: false,
+  };
+  const current = {
+    ...base,
+    milestone: 'this week',
+    starts: '2026-12-28T16:00:00Z',
+    item: 'c#1',
+    state: 'open',
+  };
+  const render = (previous: Record<string, unknown>) =>
+    page(
+      {
+        ledger,
+        plan: { generated_utc: at, rows: [] },
+        week: { generated_utc: at, rows: [previous, current] },
+      },
+      now,
+    );
+  for (const previous of [
+    { ...base, added: undefined },
+    { ...base, state: undefined },
+    { ...base, state: 'mystery' },
+    { ...base, milestone: '' },
+  ]) {
+    const html = render(previous);
+    const start = html.indexOf('Last week');
+    const lastWeek = html.slice(start, html.indexOf('</table>', start));
+    assert.ok(start >= 0);
+    assert.match(lastWeek, /Not known/);
+    assert.doesNotMatch(lastWeek, /expected finished/);
+    assert.doesNotMatch(lastWeek, /\d+%/);
+  }
+});
+
 test("a plan past its due date with no later one started reads as ended, and a ledger value can't add markup", () => {
   const html = page(
     {
