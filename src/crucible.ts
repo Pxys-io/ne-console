@@ -138,7 +138,7 @@ export async function read(research: S3 | undefined, trading: S3 | undefined): P
   if (statement !== undefined) found.statementsSkipped = statement.skipped;
   const statementRecord = usable(statement?.records.at(-1));
   if (statementRecord) found.statements = statementRecord;
-  else if (statement?.day !== undefined) found.problems.push('The broker statement could not be read.');
+  else if (trading !== undefined) found.problems.push('The broker statement could not be read.');
   const book = usable(books.status === 'fulfilled' ? books.value.records.at(-1) : undefined);
   if (book) found.book = book;
   else if (trading !== undefined) found.problems.push('The latest order book could not be read.');
@@ -592,7 +592,7 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
     (positionList ?? []).map((row) => ({
       cells: [
         statementDayMatches && text(row.trading_day) === statementDay ? statementDay : 'unknown',
-        text(row.symbol) || text(row.ticker),
+        text(row.symbol) || text(row.ticker) || 'unknown',
         String(sharesOf(row) ?? '–'),
       ],
     })),

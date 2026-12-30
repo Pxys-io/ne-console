@@ -146,18 +146,20 @@ test('the newest broker statement reports holdings under the key date and its ca
   assert.match(html, /Cash: \$2,000/);
 });
 
-test('a holding row whose trading_day is missing or differs from the key date shows its date as unknown', async () => {
+test('a holding row with a missing symbol or mismatched date shows what is missing as unknown', async () => {
   const html = await render({
     [statementKey('2026-12-23')]: JSON.stringify({
       trading_day: '2026-12-23',
       positions: [
         { symbol: 'MISSING', shares: 1 },
         { trading_day: '2026-12-22', symbol: 'DIFFERS', shares: 2 },
+        { trading_day: '2026-12-23', shares: 3 },
       ],
     }),
   });
   assert.match(html, /<td[^>]*>unknown<\/td><td>MISSING<\/td><td>1<\/td>/);
   assert.match(html, /<td[^>]*>unknown<\/td><td>DIFFERS<\/td><td>2<\/td>/);
+  assert.match(html, /<td[^>]*>2026-12-23<\/td><td>unknown<\/td><td>3<\/td>/);
   assert.match(html, /<h3>What the broker reports holding for 2026-12-23<\/h3>/);
 });
 
@@ -196,11 +198,22 @@ test('an empty positions list with a missing or different statement date does no
 test('a missing or unreadable broker statement says the holdings table is not known', async () => {
   const missing = await render({});
   assert.match(missing, /Not known: the broker statement is missing or could not be read\./);
+  assert.match(missing, /The broker statement could not be read\./);
+  assert.match(missing, /Cash: not known/);
   const unread = await render({ [statementKey('2026-12-23')]: JSON.stringify({ positions: [] }) }, [
     statementKey('2026-12-23'),
   ]);
   assert.match(unread, /Not known: the broker statement is missing or could not be read\./);
   assert.doesNotMatch(unread, /no positions held/);
+  const denied: S3 = {
+    list: async () => {
+      throw new Error('denied');
+    },
+    get: async () => '',
+  };
+  const blocked = page(await read(undefined, denied), '', now);
+  assert.match(blocked, /Not known: the broker statement is missing or could not be read\./);
+  assert.match(blocked, /The broker statement could not be read\./);
 });
 
 test('a newest broker statement older than 4 calendar days is marked out of date with the reason', async () => {
