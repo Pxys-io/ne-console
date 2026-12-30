@@ -103,7 +103,9 @@ export function page(found: Read, now: Date): string {
       `ledger ${usd(num(health.aws_ledger_usd))}, AWS ${usd(num(health.aws_reference_usd))}, gap ${usd(num(health.aws_gap_usd))}`,
     tone: bill ? 'plain' : matches ? 'good' : 'bad',
   };
-  if (found.problem) return top(found.problem, 'unknown', [billTile]);
+  // Keep the unknown tile grey, but still name it in the page's verdict.
+  const billSignals: Signal[] = bill ? [[billTile.label, 'unknown']] : [];
+  if (found.problem) return top(found.problem, 'unknown', [billTile], { signals: billSignals });
   // An old ledger or minutes record is not used at all: its numbers read as not known, with the reason shown.
   const ledger = fresh(found.ledger, now, LEDGER_MAX_MS, 'cost ledger', { rows: 'list' });
   const minutesRead = fresh(found.minutes, now, MINUTES_MAX_MS, 'GitHub Actions minutes record', {
@@ -258,7 +260,7 @@ export function page(found: Read, now: Date): string {
     top(said, tone, numbers, {
       problems: [ledger.problem, minutesProblem, minutesCheck.problem ?? checkSilent, ...capped],
       signals: [
-        [billTile.label, bill ? 'unknown' : 'plain'],
+        ...billSignals,
         ...staleLines.map((row): Signal => [`${text(row.service) || text(row.line_id)} (stale data)`, 'unknown']),
         ...unbudgeted.map(
           (row): Signal => [`${text(row.service) || text(row.line_id)} (spends with no budget)`, 'unknown'],
