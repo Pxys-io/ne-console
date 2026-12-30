@@ -28,17 +28,17 @@ test('closed months show the newest first and only the three largest lines, with
     store({
       '2026-10.json': {
         billing_period: '2026-10',
-        total: 210.4,
+        total: 200,
         by_service: { CloudWatch: 5, Tax: 13.6, EC2: 90, S3: 20 },
       },
-      '2026-11.json': { total: 181.2, by_service: { '<script>': 10 } },
+      '2026-11.json': { total: 80, by_service: { '<script>': 10 } },
     }),
   );
   const out = page(found, now);
   assert.match(out, /&#60;script&#62; \$10/);
   assert.match(
     text(out),
-    /\| 2026-11 \| \$181 \| <script> \$10 \|\n\| 2026-10 \| \$210 \| EC2 \$90, S3 \$20, Tax \$14 \|/,
+    /\| 2026-11 \| \$80 \| <script> \$10 \|\n\| 2026-10 \| \$200 \| EC2 \$90, S3 \$20, Tax \$14 \|/,
   );
 });
 
