@@ -5,7 +5,7 @@ import { text } from '../src/text.ts';
 
 const now = new Date('2026-12-24T18:00:00Z');
 const generated_utc = '2026-12-24T17:00:00Z';
-const pass = { generated_utc, reconciliation: 'pass', aws_ledger_usd: 217, aws_reference_usd: 217, aws_gap_usd: 0 };
+const pass = { generated_utc, reconciliation: 'pass', aws_ledger_usd: 200, aws_reference_usd: 200, aws_gap_usd: 0 };
 
 async function tile(record?: string, ledgerAvailable = true) {
   const found = await read({
