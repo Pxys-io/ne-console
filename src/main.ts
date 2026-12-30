@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { page as backOffice, read as backOfficeRead } from './backoffice.ts';
 import { read as changeFile, block as changeLog } from './changes.ts';
 import { page as costs, read as ledger } from './costs.ts';
 import { page as crucible, read as trading } from './crucible.ts';
@@ -155,6 +156,15 @@ const OWN: Record<string, (records: Records, at: Date, log: Log, query: URLSearc
     ]);
     log('shipru', { read: Object.keys(found).length > 0 });
     return shipru(found, slice(flight, 'Shipru', at), components(parts, ['Shipru'], at), at);
+  },
+  'back-office': async (records, at, log) => {
+    const found = await recent(records, 'backoffice', at, () => backOfficeRead(records.trading, at), SLOW_MS);
+    log('back-office', {
+      waiting: found.waiting ? 1 : 0,
+      decided: (found.decided ?? []).length,
+      problems: (found.problems ?? []).length,
+    });
+    return backOffice(found, at);
   },
   platform: async (records, at, log) => {
     const [found, parts] = await Promise.all([

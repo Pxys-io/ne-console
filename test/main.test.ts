@@ -27,6 +27,7 @@ test('the menu holds the approved pages and nothing else (Work and Shipru added 
       'Delivery',
       'Costs',
       'Platform',
+      'Back office',
       'Wiki',
       'Media',
     ],
@@ -79,7 +80,7 @@ test('every page listed on /text answers, and every built page is listed, except
   // exported, so read its builders from the source. The moved pages (now, actions) land on Home.
   const source = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
   const own = source.slice(source.indexOf('const OWN'), source.indexOf('\n};', source.indexOf('const OWN')));
-  const builders = [...own.matchAll(/^ {2}([a-z0-9-]+): async/gm)].map((match) => match[1] ?? '');
+  const builders = [...own.matchAll(/^ {2}'?([a-z0-9-]+)'?: async/gm)].map((match) => match[1] ?? '');
   const moved = new Set(['now', 'actions']);
   assert.deepEqual(builders.filter((slug) => !moved.has(slug)).sort(), MENU.items.map((item) => item.slug).sort());
 });

@@ -31,6 +31,7 @@ One row per module. A new module adds its row.
 | `src/changes.ts`          | The console's change log on Platform: the newest merges, written from git history by `npm run build`                                |
 | `src/faults.ts`           | Open faults by treatment and age, from the alert catalog load and its verdict; shown on Platform                                    |
 | `src/wiki.ts`             | Shared and per-agent wiki views from one hourly S3 snapshot; freshness and literal Markdown                                         |
+| `src/backoffice.ts`       | Back office: the trader's waiting exception queue and recorded decisions, read-only                                                 |
 | `src/media.ts`            | Media: the week's five readings and five videos or podcasts                                                                         |
 | `src/record.ts`           | Read one check's record in S3 (verdict and rows), read a JSON file or record, say when it can't be trusted, and read JSON loosely   |
 | `src/s3.ts`               | Read S3 with the instance's own credentials: signed list, folder list and get, nothing else                                         |
