@@ -65,3 +65,75 @@ test('a waiting record over two days old is out of date with its reason', async 
   );
   assert.match(page(found, now), /out of date.*written/i);
 });
+
+test('an unconfigured store never reads as an empty decided list', async () => {
+  const html = page(await read(undefined, now), now);
+  assert.match(html, /decided records are not known/i);
+  assert.doesNotMatch(html, /No decisions are recorded/);
+  assert.match(html, /some records are not known/i);
+});
+
+test('the 200-record cap keeps the newest decided_at, not the last keys', async () => {
+  const files: Record<string, string> = {};
+  for (let at = 0; at < 200; at += 1) {
+    const hour = String(Math.floor(at / 60)).padStart(2, '0');
+    const minute = String(at % 60).padStart(2, '0');
+    files[`${DECIDED}2026-12-30/z${String(at).padStart(3, '0')}.json`] = JSON.stringify({
+      decided_at: `2026-12-29T${hour}:${minute}:00Z`,
+      verdict: `old-${at}`,
+    });
+  }
+  files[`${DECIDED}2026-12-30/aaa.json`] = JSON.stringify({
+    decided_at: '2026-12-30T11:00:00Z',
+    verdict: 'newest-aaa',
+  });
+  const html = page(await read(store(files), now), now);
+  assert.match(html, /Verdict: newest-aaa/);
+  assert.doesNotMatch(html, /Verdict: old-0</);
+});
+
+test('malformed entries are unknown, valid ones kept', async () => {
+  const waiting = {
+    generated_at: now.toISOString(),
+    queue: [{ review: 'break', headline: 'Good break' }, null, 'bad', {}],
+  };
+  const files = {
+    [WAITING]: JSON.stringify(waiting),
+    [`${DECIDED}2026-12-30/good.json`]: JSON.stringify({ decided_at: '2026-12-30T10:00:00Z', verdict: 'good' }),
+    [`${DECIDED}2026-12-30/empty.json`]: '{}',
+    [`${DECIDED}2026-12-30/undated.json`]: JSON.stringify({ verdict: 'undated' }),
+  };
+  const html = page(await read(store(files), now), now);
+  assert.match(html, /Good break/);
+  assert.match(html, /Verdict: good/);
+  assert.match(html, /Some waiting items are not known/);
+  assert.match(html, /Some decided records are not known/);
+  assert.match(html, /some records are not known/);
+  assert.doesNotMatch(html, /records are current/);
+  assert.doesNotMatch(html, /<pre>\{\}<\/pre>/);
+});
+
+test('a decided record that cannot be read is not an empty list', async () => {
+  const files = {
+    [WAITING]: JSON.stringify({ generated_at: now.toISOString(), queue: [] }),
+    [`${DECIDED}2026-12-30/empty.json`]: '{}',
+  };
+  const html = page(await read(store(files), now), now);
+  assert.match(html, /decided records are not known/i);
+  assert.doesNotMatch(html, /No decisions are recorded/);
+});
+
+test('the waiting record is judged by its own generated_at, not valid_until', async () => {
+  const old = new Date(now.getTime() - 4 * 86_400_000).toISOString();
+  const future = new Date(now.getTime() + 4 * 86_400_000).toISOString();
+  const queue = [{ review: 'break', headline: 'Old' }];
+  const oldPage = page(
+    await read(store({ [WAITING]: JSON.stringify({ generated_at: old, valid_until: future, queue }) }), now),
+    now,
+  );
+  assert.match(oldPage, /out of date.*written/i);
+  assert.match(oldPage, /some records are not known/i);
+  const undated = page(await read(store({ [WAITING]: JSON.stringify({ valid_until: future, queue }) }), now), now);
+  assert.match(undated, /lacks generated_at/);
+  assert.doesNotMatch(undated, /records are current/);
+});

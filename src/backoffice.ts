@@ -4,12 +4,12 @@
  */
 import { heading, problems as problemLines, verdict } from './blocks.ts';
 import { html } from './page.ts';
-import { type Json, list, num, object, stale, text, time } from './record.ts';
+import { clock, type Json, num, object, text, time } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** The waiting queue, one record with its queue and generated_at. */
 export const WAITING = 'crucible/trader/exception_scores/current.json';
-/** Decisions are filed one per object under a day folder; only the newest 60 days and at most 200 are read. */
+/** Decisions are filed one per object under a day folder; the newest 60 days are listed and at most 200 kept, newest decided_at first. */
 export const DECIDED = 'crucible/trader/exception_decisions/';
 const DAYS = 60;
 const MAX_DECISIONS = 200;
@@ -66,19 +66,22 @@ const DECISION: Field[] = [
   ['proposal_id', 'Proposal id'],
 ];
 
+const isObject = (value: unknown): value is Json =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 const parsed = (raw: string): Json | undefined => {
   try {
     const found: unknown = JSON.parse(raw);
-    return typeof found === 'object' && found !== null && !Array.isArray(found) ? (found as Json) : undefined;
+    return isObject(found) ? found : undefined;
   } catch {
     return undefined;
   }
 };
 
-/** Read the waiting queue and the newest 60 days' decisions, at most 200, newest decided_at first. */
+/** Read the waiting queue and the newest 60 days' decisions; keep at most 200, newest decided_at first. */
 export async function read(s3: S3 | undefined, now = new Date()): Promise<Read> {
-  const found: Read = { decided: [], problems: [] };
-  const problems = found.problems as string[];
+  const problems: string[] = [];
+  const found: Read = { problems };
   if (s3 === undefined) {
     problems.push('The page has no trading record store configured.');
     return found;
@@ -97,20 +100,20 @@ export async function read(s3: S3 | undefined, now = new Date()): Promise<Read> 
     .filter((key) => {
       const match = /^(.*\/)(\d{4}-\d{2}-\d{2})\/[^/]+\.json$/.exec(key);
       return match?.[1] === DECIDED && match[2] !== undefined && match[2] >= cutoff;
-    })
-    .sort()
-    .reverse()
-    .slice(0, MAX_DECISIONS);
+    });
   const reads = await Promise.allSettled(keys.map((key) => s3.get(key)));
   let unread = 0;
   const decided: Json[] = [];
   for (const one of reads) {
     const decision = one.status === 'fulfilled' ? parsed(one.value) : undefined;
-    if (decision) decided.push(decision);
+    if (decision && time(decision.decided_at) !== undefined) decided.push(decision);
     else unread += 1;
   }
   if (unread) problems.push('Some decided records are not known: they could not be read.');
-  found.decided = decided.sort((a, b) => (time(b.decided_at)?.getTime() ?? 0) - (time(a.decided_at)?.getTime() ?? 0));
+  if (keys.length === 0 || decided.length > 0)
+    found.decided = decided
+      .sort((a, b) => (time(b.decided_at)?.getTime() ?? 0) - (time(a.decided_at)?.getTime() ?? 0))
+      .slice(0, MAX_DECISIONS);
   return found;
 }
 
@@ -161,16 +164,31 @@ export function page(found: Read, now: Date): string {
   const problems = [...(found.problems ?? [])];
   const waiting = found.waiting;
   let queue: Json[] | undefined;
+  let partial = false;
   if (waiting !== undefined) {
-    const age = stale(waiting, now, WAITING_MAX_MS, 'waiting record');
-    const lacks = !Array.isArray(waiting.queue) ? 'The waiting record is not known: it lacks queue.' : undefined;
-    if (age) problems.push(age);
-    else if (lacks) problems.push(lacks);
-    else queue = list(waiting.queue);
+    const written = time(waiting.generated_at);
+    if (written === undefined) {
+      problems.push('The waiting record is not known: it lacks generated_at.');
+    } else if (now.getTime() - written.getTime() > WAITING_MAX_MS) {
+      problems.push(`The waiting record is out of date: it was written ${clock(written)}.`);
+    } else if (!Array.isArray(waiting.queue)) {
+      problems.push('The waiting record is not known: it lacks queue.');
+    } else {
+      const rows: Json[] = [];
+      let bad = 0;
+      for (const entry of waiting.queue) {
+        if (isObject(entry) && Object.keys(entry).length > 0) rows.push(entry);
+        else bad += 1;
+      }
+      if (bad) {
+        partial = true;
+        problems.push('Some waiting items are not known: they could not be read.');
+      }
+      queue = rows;
+    }
   } else if (!problems.some((line) => /waiting record/i.test(line)))
     problems.push('The waiting record is not known: it could not be read.');
-  const decided = found.decided ?? [];
-  const decidedProblem = problems.some((line) => /decided records/i.test(line));
+  const decided = found.decided;
 
   let waitingBody = '<p>The waiting items are not known.</p>';
   if (queue !== undefined) {
@@ -183,7 +201,7 @@ export function page(found: Read, now: Date): string {
         ? breaks
             .map((row) => item(row, `${fields(row, BREAK)}${fields(row, TIER3, 'tier3')}${fields(row, WHEN)}`))
             .join('')
-        : '<p>No breaks are waiting.</p>',
+        : `<p>${partial ? 'Whether any breaks are waiting is not known.' : 'No breaks are waiting.'}</p>`,
       heading('Check these: changes an approved rule made on its own'),
       audits.length
         ? audits
@@ -191,7 +209,7 @@ export function page(found: Read, now: Date): string {
               item(row, `${fields(row, AUDIT)}${fields(row, RULE_CLEAR, 'rule_clear')}${fields(row, WHEN)}`),
             )
             .join('')
-        : '<p>No audits are waiting.</p>',
+        : `<p>${partial ? 'Whether any audits are waiting is not known.' : 'No audits are waiting.'}</p>`,
       other.length
         ? `${heading('Other items waiting')}${other
             .map((row) => item(row, `<pre>${html(JSON.stringify(row))}</pre>`))
@@ -200,7 +218,7 @@ export function page(found: Read, now: Date): string {
     ].join('');
   }
   const decisions =
-    decidedProblem && decided.length === 0
+    decided === undefined
       ? '<p>The decided records are not known.</p>'
       : decided.length
         ? decided.map((row) => item(row, decisionFields(row))).join('')
