@@ -189,6 +189,9 @@ export function page(found: Read, now: Date): string {
   } else if (!problems.some((line) => /waiting record/i.test(line)))
     problems.push('The waiting record is not known: it could not be read.');
   const decided = found.decided;
+  const decidedProblem = problems.some((line) => /decided records/i.test(line));
+  const decidedUnknown = decided === undefined || (decided.length === 0 && decidedProblem);
+  if (decidedUnknown && !decidedProblem) problems.push('The decided records are not known: they could not be read.');
 
   let waitingBody = '<p>The waiting items are not known.</p>';
   if (queue !== undefined) {
@@ -217,12 +220,11 @@ export function page(found: Read, now: Date): string {
         : '',
     ].join('');
   }
-  const decisions =
-    decided === undefined
-      ? '<p>The decided records are not known.</p>'
-      : decided.length
-        ? decided.map((row) => item(row, decisionFields(row))).join('')
-        : '<p>No decisions are recorded.</p>';
+  const decisions = decidedUnknown
+    ? '<p>The decided records are not known.</p>'
+    : decided.length
+      ? decided.map((row) => item(row, decisionFields(row))).join('')
+      : '<p>No decisions are recorded.</p>';
   const said = problems.length ? 'Back office: some records are not known.' : 'Back office: records are current.';
   return [
     verdict(said, problems.length ? 'unknown' : 'plain'),

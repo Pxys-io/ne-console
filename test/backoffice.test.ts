@@ -137,3 +137,16 @@ test('the waiting record is judged by its own generated_at, not valid_until', as
   assert.match(undated, /lacks generated_at/);
   assert.doesNotMatch(undated, /records are current/);
 });
+
+test('a missing decided list is never current beside a readable waiting record', () => {
+  const waiting = { generated_at: now.toISOString(), queue: [] };
+  const missing = page({ waiting }, now);
+  assert.match(missing, /decided records are not known/i);
+  assert.doesNotMatch(missing, /records are current/);
+  const partial = page(
+    { waiting, decided: [], problems: ['The decided records are not known: they could not be read.'] },
+    now,
+  );
+  assert.match(partial, /decided records are not known/i);
+  assert.doesNotMatch(partial, /No decisions are recorded/);
+});
