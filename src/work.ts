@@ -5,7 +5,7 @@
  */
 import { cell, heading, type Tile, top } from './blocks.ts';
 import { html } from './page.ts';
-import { fresh, type Json, json, list, num, standing, text } from './record.ts';
+import { clock, fresh, instant, type Json, json, list, num, standing, text } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** The issue ledger's tracks and their items, written hourly. */
@@ -114,46 +114,53 @@ const SHIPRU_STEPS: Record<string, Step> = {
 const FOUND = new Set(['already_done']);
 
 type Source = { work: Work[]; problem?: string; samples?: Record<Timed, number[]> };
-type Track = { title: string; rank: number | undefined };
+type Track = { title: string; url: string; rank: number | undefined };
 const ENDED: Step[] = ['landed', 'stopped'];
 
-function ledger(found: Json, now: Date): Source & { titles: Map<string, Track> } {
+const namedItem = (row: Json): boolean => Boolean(text(row.title) || text(row.item));
+
+function ledger(found: Json, now: Date): Source & { titles: Map<string, Track>; items?: Json[] } {
   const read = fresh(found, now, MAX_MS.ledger, "issue ledger's plan", { rows: 'list' });
   if (read.problem) return { work: [], titles: new Map(), problem: read.problem };
   const rows = list(read.value.rows);
+  const items = rows.filter((row) => row.table === 'item').map(standing);
+  // An unreadable row could belong to any track. Keep the board's usable cards but don't claim a complete list.
+  const complete =
+    rows.every((row) => text(row.table)) && items.every((row) => row.track === null || typeof row.track === 'string');
   return {
+    ...(complete ? { items } : {}),
     titles: new Map(
       rows
         .filter((row) => row.table === 'track')
-        .map((row) => [text(row.track), { title: text(row.title) || text(row.track), rank: num(row.rank) }]),
+        .map((row) => [
+          text(row.track),
+          { title: text(row.title) || text(row.track), url: text(row.url), rank: num(row.rank) },
+        ]),
     ),
-    work: rows
-      .filter((row) => row.table === 'item')
-      .map(standing)
-      .flatMap((row): Work[] => {
-        const step = LEDGER_STEPS[text(row.state)];
-        if (!step) return [];
-        const named = issue(text(row.item));
-        return [
-          work({
-            who: 'Direct',
-            holder: text(row.owner) || 'unassigned',
-            key: named.key,
-            label: text(row.title) || named.key,
-            url: text(row.url) || named.url,
-            track: text(row.track),
-            step,
-            since: at(row.moved_at),
-            ended: ENDED.includes(step) ? at(row.moved_at) : undefined,
-            blocked: list(row.blockers).length
-              ? text(row.waits_for)
-              : text(row.waits_for)
-                ? `waits for ${text(row.waits_for)}`
-                : undefined,
-            order: num(row.order),
-          }),
-        ];
-      }),
+    work: items.flatMap((row): Work[] => {
+      const step = LEDGER_STEPS[text(row.state)];
+      if (!step || !namedItem(row)) return [];
+      const named = issue(text(row.item));
+      return [
+        work({
+          who: 'Direct',
+          holder: text(row.owner) || 'unassigned',
+          key: named.key,
+          label: text(row.title) || named.key,
+          url: text(row.url) || named.url,
+          track: text(row.track),
+          step,
+          since: at(row.moved_at),
+          ended: ENDED.includes(step) ? at(row.moved_at) : undefined,
+          blocked: list(row.blockers).length
+            ? text(row.waits_for)
+            : text(row.waits_for)
+              ? `waits for ${text(row.waits_for)}`
+              : undefined,
+          order: num(row.order),
+        }),
+      ];
+    }),
   };
 }
 
@@ -202,15 +209,18 @@ function shipru(found: Json, now: Date): Source {
   return { work: rows, samples };
 }
 
-function gen(found: Json, now: Date): Source {
+function gen(found: Json, now: Date): Source & { rows: Json[] } {
   const read = fresh(found, now, MAX_MS.runner, 'Gen lead record', { rows: 'list' });
-  if (read.problem) return { work: [], problem: read.problem };
+  if (read.problem) return { work: [], rows: [], problem: read.problem };
+  const rows = list(read.value.rows);
   return {
-    work: list(read.value.rows).flatMap((row): Work[] => {
+    rows,
+    work: rows.flatMap((row): Work[] => {
       const step = STEPS.find((one) => one === text(row.step));
       if (row.table !== 'lead_run' || !step) return [];
       // The item is set once the run opens its pull request; until then the run is known by its fire.
-      const named = text(row.item) ? issue(text(row.item)) : { key: text(row.fire), url: undefined };
+      const named = text(row.item) ? issue(text(row.item)) : { key: text(row.fire) || text(row.track), url: undefined };
+      if (!named.key) return [];
       const ended = at(row.ended);
       return [
         work({
@@ -258,7 +268,8 @@ export function limits(samples: Record<Timed, number[]>): Limits {
  * issue the ledger has closed since the runner's row last moved is landed or stopped: Gen never writes landed itself.
  */
 export function gather(found: Read, now: Date) {
-  const runners = [gen(found.gen, now), shipru(found.shipru, now)];
+  const generator = gen(found.gen, now);
+  const runners = [generator, shipru(found.shipru, now)];
   const plan = ledger(found.ledger, now);
   // The ledger owns the track of a plan item; work outside the plan keeps its runner's track.
   const trackOf = new Map(plan.work.map((one) => [one.key, one.track]));
@@ -291,6 +302,8 @@ export function gather(found: Read, now: Date) {
   return {
     work: [...ran, ...plan.work.filter((one) => !held.has(one.key))],
     titles: plan.titles,
+    generator,
+    plan,
     problems: [...runners, plan].map((source) => source.problem).filter((one): one is string => one !== undefined),
     samples: runners[1]?.samples ?? { working: [], review: [] },
   };
@@ -304,6 +317,121 @@ const span = (ms: number): string => {
       ? `${Math.round(minutes / 60)} h`
       : `${Math.round(minutes / 1440)} days`;
 };
+
+const TOP_ISSUES = 5;
+const GEN_ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/;
+const UNCERTAIN = 'ended, not known whether more runs follow';
+const LEAD_ORDER = ['running', 'waiting', 'used its runs', 'stopped', UNCERTAIN];
+
+function leadState(row: Json) {
+  const run = num(row.run);
+  const runs = num(row.runs);
+  const known =
+    run !== undefined &&
+    runs !== undefined &&
+    Number.isSafeInteger(run) &&
+    Number.isSafeInteger(runs) &&
+    run > 0 &&
+    run <= runs;
+  const progress = known ? `run ${run} of ${runs}` : 'run not known';
+  switch (row.step) {
+    case 'waiting':
+    case 'working':
+      return { state: 'running', progress };
+    case 'stopped':
+      return { state: 'stopped', progress };
+    case 'review':
+      return { state: !known ? UNCERTAIN : run === runs ? 'used its runs' : 'waiting', progress };
+    default:
+      return { state: undefined, progress };
+  }
+}
+
+function linked(label: string, url: string | undefined): string {
+  const href = url && URL.parse(url);
+  return href && href.protocol === 'https:' && !href.username && !href.password
+    ? cell({ text: label, href: href.href })
+    : html(label);
+}
+
+function topIssues(items: Json[] | undefined, now: Date): string {
+  if (!items || items.some((row) => !Object.hasOwn(LEDGER_STEPS, text(row.state)))) return '<p>issues not known</p>';
+  const open = items.filter((row) => row.state !== 'done' && row.state !== 'dropped');
+  if (!open.length) return '<p>No open issues.</p>';
+  if (open.some((row) => num(row.order) === undefined || !namedItem(row))) return '<p>issues not known</p>';
+  const lines = open
+    .sort((a, b) => Number(a.order) - Number(b.order))
+    .map((row) => {
+      const named = issue(text(row.item));
+      const title = linked(text(row.title) || named.key, text(row.url) || named.url);
+      const moved = instant(row.moved_at);
+      const age = moved === undefined || moved > now.getTime() ? 'time not known' : span(now.getTime() - moved);
+      const wait = text(row.waits_for);
+      return `<li>${title} · ${html(`${row.state}, ${age}${wait ? `, for ${wait}` : ''}`)}</li>`;
+    });
+  const more = lines.slice(TOP_ISSUES);
+  return `<ul>${lines.slice(0, TOP_ISSUES).join('')}</ul>${more.length ? `<details><summary>${more.length} more</summary><ul>${more.join('')}</ul></details>` : ''}`;
+}
+
+function leadIssues(value: unknown, asks = false): string {
+  if (!Array.isArray(value)) return 'not known';
+  const entries = asks ? list(value) : value.map((item) => ({ item, question: '' }));
+  return entries
+    .map((entry) => {
+      const item = text(entry.item);
+      const question = text(entry.question);
+      if (!GEN_ISSUE.test(item) || (asks && !question)) return 'not known';
+      return linked(item, issue(item).url) + (asks ? ` — ${html(question)}` : '');
+    })
+    .join(asks ? '<br>' : ', ');
+}
+
+/** Use the runs and plan before the board merges work by issue or applies its holder filter. */
+function genLeads(generator: ReturnType<typeof gen>, plan: ReturnType<typeof ledger>, now: Date) {
+  const unknown = (why: string) => ({
+    running: 'not known',
+    body: `<p class="problem">${html(`Gen's leads are not known. ${why}`)}</p>`,
+  });
+  if (generator.problem) return unknown(generator.problem);
+  const latest = new Map<string, { row: Json; taken: number }>();
+  for (const row of generator.rows) {
+    if (!text(row.table)) return unknown('The Gen lead record has an unreadable row.');
+    if (row.table !== 'lead_run') continue;
+    const taken = instant(row.taken);
+    if (!GEN_ISSUE.test(text(row.track)) || taken === undefined || taken > now.getTime())
+      return unknown('A run lacks a valid track or start time.');
+    const track = issue(text(row.track)).key;
+    const seen = latest.get(track);
+    if (!seen || taken >= seen.taken) latest.set(track, { row, taken });
+  }
+  const leads = [];
+  for (const [track, { row, taken }] of latest) {
+    const { state, progress } = leadState(row);
+    if (!state) return unknown('A lead has an unknown step.');
+    leads.push({ track, row, taken, state, progress });
+  }
+  leads.sort((a, b) => LEAD_ORDER.indexOf(a.state) - LEAD_ORDER.indexOf(b.state) || a.track.localeCompare(b.track));
+  const items = plan.items && Map.groupBy(plan.items, (row) => text(row.track));
+  const body = leads.map(({ track, row, taken, state, progress }) => {
+    const title = plan.titles.get(track);
+    const name = linked(title?.title ?? track, title?.url || issue(text(row.track)).url);
+    const reason = state === 'stopped' ? ` (${text(row.reason) || 'reason not known'})` : '';
+    const asks = leadIssues(row.needs_person, true);
+    return [
+      `<section><h3>${name}</h3>`,
+      `<p>${html(`${state}${reason}, ${progress}, model ${text(row.model) || 'not known'} · ${clock(new Date(taken))}`)}</p>`,
+      `<p>Planned: ${leadIssues(row.planned) || 'none'}</p>`,
+      topIssues(items && (items.get(track) ?? []), now),
+      asks ? `<p><b>Waits for Brian</b><br>${asks}</p>` : '',
+      '</section>',
+    ].join('');
+  });
+  return {
+    running: String(leads.filter((one) => one.state === 'running').length),
+    body: body.join('') || '<p>No leads.</p>',
+  };
+}
+
 type Late = 'slow' | 'very slow' | undefined;
 /** Limits are measured on runners' steps, which take minutes; a plan item held by a person runs for days and is not timed. */
 const late = (one: Work, now: Date, limit: Limit | undefined): Late => {
@@ -326,12 +454,10 @@ const placed = (step: Step, all: Work[]): Work[] =>
  * card with no issue key links to its issue or pull request. */
 function card(one: Work, now: Date, limit: Limit | undefined): string {
   const slow = late(one, now, limit);
-  const link = /#\d+$/.test(one.key)
-    ? `work?${new URLSearchParams({ item: one.key })}`
-    : one.step === 'review' && one.pull
-      ? one.pull
-      : one.url;
   const name = one.label.length > 70 ? `${one.label.slice(0, 69)}…` : one.label;
+  const link = /#\d+$/.test(one.key)
+    ? `<a href="work?${html(new URLSearchParams({ item: one.key }).toString())}">${html(name)}</a>`
+    : linked(name, one.step === 'review' && one.pull ? one.pull : one.url);
   const facts = [
     one.holder && one.holder !== one.who ? `${one.who}, ${one.holder}` : one.who,
     one.since === undefined ? 'time not recorded' : span(now.getTime() - one.since),
@@ -341,7 +467,7 @@ function card(one: Work, now: Date, limit: Limit | undefined): string {
     one.blocked ? `blocked: ${one.blocked}` : undefined,
   ].filter(Boolean);
   const style = slow ? ` style="background:${SHADE[slow]}"` : '';
-  return `<div class="card${one.blocked ? ' blocked' : ''}"${style}>${link?.startsWith('work?') ? `<a href="${html(link)}">${html(name)}</a>` : cell(link ? { text: name, href: link } : name)}<small>${html(facts.join(' · '))}</small></div>`;
+  return `<div class="card${one.blocked ? ' blocked' : ''}"${style}>${link}<small>${html(facts.join(' · '))}</small></div>`;
 }
 
 type BoardRow = { track: string; name: string; cards: Work[] };
@@ -397,7 +523,7 @@ export function slice(found: Read, who: Who, now: Date): string {
 
 /** Work by holder and track. Keep only the selected track in the query the shell will use to refresh the board. */
 export function page(found: Read, now: Date, who?: Who, query = new URLSearchParams()): string {
-  const { work: gathered, titles, problems, samples } = gather(found, now);
+  const { work: gathered, titles, problems, samples, generator, plan } = gather(found, now);
   const all = who ? gathered.filter((one) => one.who === who) : gathered;
   const rows = boardRows(all, titles, now);
   const asked = query.get('track');
@@ -418,7 +544,9 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
   // With no record read, a zero would claim that nothing happened: every count is then not known.
   const none = problems.length === SOURCES;
   const count = (value: number): string => (none ? 'not known' : String(value));
+  const section = genLeads(generator, plan, now);
   const numbers: Tile[] = [
+    { label: "Gen's leads running", value: section.running, note: 'across all tracks' },
     { label: 'Landed, last 24 hours', value: count(landed.length), note: who ?? 'every holder' },
     {
       label: 'Usual time from start to landing',
@@ -465,6 +593,8 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
   return [
     top(said, 'plain', numbers, { problems }),
     '<p class="note">What every runner and person is working on, by track. Read across a row to see where each issue in a track stands; a card moves right as its work moves on.</p>',
+    heading("Gen's leads"),
+    section.body,
     heading('Board'),
     `<p class="note">${html(colours)} Blocked work stays in its column and says why. To do shows the next ${NEXT} of each track.</p>`,
     `<p class="note">Show: ${choices.join(' · ')}. Shipru and Gen are the runners; work outside every track comes first under All. Direct is a plan item that no runner holds: a person or a session works it, or it waits. Tracks follow the priority order.</p>`,
