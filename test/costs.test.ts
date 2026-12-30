@@ -42,11 +42,11 @@ test('closed months show the newest first and only the three largest lines, with
   );
 });
 
-test('an unreadable closed month or string total stays unknown and contributes no figures', async () => {
+test('unreadable closed months keep their reasons and cannot contribute figures', async () => {
   const found = await read(
     store({
       '2026-09.json': 'broken JSON',
-      '2026-08.json': { total: '900', by_service: { Tax: 900 } },
+      '2026-08.json': { total: '80', by_service: { Tax: 50 } },
       '2026-07.json': undefined,
     }),
   );
@@ -55,7 +55,8 @@ test('an unreadable closed month or string total stays unknown and contributes n
   assert.match(out, /2026-09 \| Not known: the record could not be read/);
   assert.match(out, /2026-08 \| Not known: the record has no numeric total/);
   assert.match(out, /2026-07 \| Not known: the record could not be read/);
-  assert.doesNotMatch(out, /900|404|broken JSON|\$0/);
+  assert.match(out, /## Closed months\nNot known: no closed month can be read/);
+  assert.doesNotMatch(out, /404|broken JSON|\$(0|50|80)\b/);
 });
 
 test('unrelated keys and invalid months cannot displace the newest 24 closed months', async () => {

@@ -111,20 +111,22 @@ function largest(record: Json): string {
 }
 
 function history(months: Closed[]): string {
-  return `<h2>Closed months</h2>${table(
+  const rows = months.map(({ month, record }) => {
+    const total = num(record.total);
+    const problem = !Object.keys(record).length
+      ? 'the record could not be read'
+      : total === undefined
+        ? 'the record has no numeric total'
+        : record.billing_period !== undefined && record.billing_period !== month
+          ? 'the billing period does not match the month'
+          : undefined;
+    return { cells: problem ? [month, `Not known: ${problem}`, '–'] : [month, usd(total), largest(record)], problem };
+  });
+  const none = 'Not known: no closed month can be read';
+  return `<h2>Closed months</h2>${rows.length && rows.every((row) => row.problem) ? `<p>${html(none)}</p>` : ''}${table(
     ['Month', 'Total', 'Largest three lines'],
-    months.map(({ month, record }) => {
-      const total = num(record.total);
-      const problem = !Object.keys(record).length
-        ? 'the record could not be read'
-        : total === undefined
-          ? 'the record has no numeric total'
-          : record.billing_period !== undefined && record.billing_period !== month
-            ? 'the billing period does not match the month'
-            : undefined;
-      return { cells: problem ? [month, `Not known: ${problem}`, '–'] : [month, usd(total), largest(record)] };
-    }),
-    'Not known: no closed month can be read',
+    rows,
+    none,
   )}`;
 }
 
