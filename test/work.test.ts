@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { serve } from '../src/main.ts';
+import { text } from '../src/text.ts';
 import { GEN_LEADS, gather, LEDGER_ROWS, limits, MIN_SAMPLES, page } from '../src/work.ts';
 
 const now = new Date('2026-12-26T20:00:00Z');
@@ -147,6 +148,9 @@ test('track counts include untracked cards and Gen-only tracks, and filters neve
   assert.match(byHolder, /fetch\("\/next\/own\/work\?who=gen&track=gen%231"\)/);
   assert.doesNotMatch(byHolder, /Plan track/);
 
+  const selection = await get('leads=gen-1,plans-9&only=1');
+  assert.match(selection, /fetch\("\/next\/own\/work\?leads=gen-1%2Cplans-9&only=1"\)/);
+
   const unknown = await get('track=gen%231-rejected');
   assert.match(unknown, /No such track/);
   assert.match(unknown, /fetch\("\/next\/own\/work"\)/);
@@ -224,56 +228,27 @@ const leadsPage = (rows: object[], items: object[] = []) =>
     '<h2>Board',
   )[0] ?? '';
 
-test('only the newest run counts, with open issues in ledger order even when a runner holds one', () => {
-  const item = {
-    table: 'item',
-    track: 'plans#9',
-    state: 'waiting',
-    moved_at: '2026-12-24T20:00:00Z',
-    waits_for: 'proof',
-  };
+test('only the newest run supplies the lead box and its escaped tooltip', () => {
   const shown = leadsPage(
     [
       {
         ...lead,
-        item: 'sample/app#1',
         run: 3,
         runs: 20,
         model: '<sample>',
-        planned: ['sample/app#1', 'sample/app#2'],
+        planned: ['sample/app#1'],
         needs_person: [{ item: 'sample/app#3', question: 'Ready & checked?' }],
       },
       { ...lead, step: 'stopped', taken: '2026-12-26T19:00:00Z', reason: 'old reason' },
     ],
-    [
-      { table: 'track', track: item.track, title: 'First <plan>' },
-      ...[7, 6, 5, 4, 3, 2, 1].map((order) => ({
-        ...item,
-        order,
-        item: `app#${order}`,
-        title: `Task ${order}`,
-        url: `https://example.org/${order}`,
-      })),
-      ...['done', 'dropped'].map((state) => ({ ...item, state, title: 'closed' })),
-      { ...item, track: 'plans#8', title: 'elsewhere' },
-    ],
+    [{ table: 'track', track: 'plans#9', title: 'First <plan>' }],
   );
   assert.match(shown, /<b>1<\/b><span>Gen&#39;s leads running/);
-  assert.match(shown, /href="https:\/\/github.com\/sample\/plans\/issues\/9"[^>]*>First &#60;plan&#62;<\/a>/);
-  assert.match(shown, /running, run 3 of 20, model &#60;sample&#62;.*11:55 AM PT.*sample\/app#1.*sample\/app#2/);
-  assert.match(shown, /href="https:\/\/example.org\/1"[^>]*>Task 1<\/a> · waiting, 2 days, for proof/);
-  assert.deepEqual(shown.match(/Task \d|2 more/g), [
-    'Task 1',
-    'Task 2',
-    'Task 3',
-    'Task 4',
-    'Task 5',
-    '2 more',
-    'Task 6',
-    'Task 7',
-  ]);
-  assert.match(shown, /Waits for Brian.*sample\/app#3.*Ready &#38; checked\?/);
-  assert.doesNotMatch(shown, /old reason|closed|elsewhere/);
+  assert.match(
+    shown,
+    /title="run 3 of 20, model &#60;sample&#62;.*11:55 AM PT.*sample\/app#3.*Ready &#38; checked\?">First &#60;plan&#62;<small>running/,
+  );
+  assert.doesNotMatch(shown, /old reason|Planned|app#1|open issues/);
 });
 
 test('review waits only with runs left and a queued lead counts as running', () => {
@@ -286,28 +261,12 @@ test('review waits only with runs left and a queued lead counts as running', () 
     { ...review, track: 'sample/d#1', run: null },
   ]);
   assert.match(shown, /<b>1<\/b><span>Gen&#39;s leads running/);
-  assert.match(shown, /running, run not known, model not known.*Planned: not known.*Waits for Brian.*not known/);
-  assert.match(
-    shown,
-    /waiting, run 5 of 20.*used its runs, run 20 of 20.*stopped \(out of time\).*ended, not known whether more runs follow/,
-  );
+  assert.match(shown, /run not known, model not known.*Waits for Brian: not known">plans#9<small>running/);
+  assert.match(shown, /run 5 of 20[^>]*>b#1<small>waiting/);
+  assert.match(shown, /run 20 of 20[^>]*>a#1<small>used its runs/);
+  assert.match(shown, /out of time[^>]*>c#1<small>stopped/);
+  assert.match(shown, /d#1<small>ended, not known whether more runs follow/);
   assert.equal(shown.match(/Waits for Brian/g)?.length, 1);
-});
-
-test('old lead rows still show issues without unsafe links or a guessed age', () => {
-  const shown = leadsPage(
-    [lead],
-    ['https://user@example.org/', 'javascript:bad'].map((url, order) => ({
-      table: 'item',
-      track: 'plans#9',
-      title: 'Check <it>',
-      state: 'in progress',
-      order,
-      url,
-    })),
-  );
-  assert.match(shown, /Check &#60;it&#62; · in progress, time not known/);
-  assert.doesNotMatch(shown, /user@|javascript:/);
 });
 
 test('a missing or stale lead record cannot show zero or hide the board, and missing issues leave the lead visible', () => {
@@ -321,7 +280,7 @@ test('a missing or stale lead record cannot show zero or hide the board, and mis
     );
   }
   const shown = page({ gen: { generated_utc: at, rows: [lead] }, ledger: {}, shipru: {} }, now);
-  assert.match(shown, /plans#9.*running, run not known.*issues not known/);
+  assert.match(shown, /run not known.*plans#9<small>running/);
 });
 
 test('an unreadable run cannot leave an earlier running lead counted as current', () => {
@@ -338,17 +297,120 @@ test('an unreadable run cannot leave an earlier running lead counted as current'
   }
 });
 
-test('a partial ledger cannot make a lead look out of issues', () => {
-  const item = { table: 'item', state: 'waiting', order: 1 };
-  for (const row of [{}, { ...item, title: 'Missing track' }, { ...item, track: 'plans#9' }]) {
-    const shown = leadsPage([lead], [row]);
-    assert.match(shown, /running, run not known.*issues not known/);
-    assert.doesNotMatch(shown, /No open issues/);
-  }
-});
-
 test('a run cannot supply its own internal Work link', () => {
   const row = { ...lead, fire: 'run', step: 'review', pull: 'work?rejected' };
   const shown = page({ gen: { generated_utc: at, rows: [row] }, ledger: {}, shipru: {} }, now);
   assert.doesNotMatch(shown, /rejected/);
+});
+
+const sprint = (numbers: number[]) => ({
+  ledger: {
+    generated_utc: at,
+    rows: [41, 3, 40, 12, 9, 7, 20, 21, 22, 23].flatMap((n) => [
+      { table: 'track', track: `plans#${n}`, title: `Track ${n}`, focus: [3, 9, 12, 40, 41].includes(n) },
+      { table: 'item', track: `plans#${n}`, item: `app#${n}`, state: 'in progress', order: n },
+    ]),
+  },
+  gen: {
+    generated_utc: at,
+    rows: numbers.map((n) => ({ ...lead, track: `sample/plans#${n}`, fire: `run-${n}` })),
+  },
+  shipru: { generated_utc: at, rows: [] },
+});
+
+test('box order and eight distinct colours depend only on the lead track numbers', () => {
+  const ordered = [3, 7, 9, 12, 20, 21, 22, 40, 41];
+  const query = new URLSearchParams({ leads: ordered.map((n) => `plans-${n}`).join(',') });
+  const shown = page(sprint(ordered.toReversed()), now, undefined, query);
+  assert.equal(page(sprint(ordered), now, undefined, query), shown);
+  const boxes = [...shown.matchAll(/<a class="lead tinted" style="([^"]+)"[^>]*>Track (\d+)/g)];
+  assert.deepEqual(
+    boxes.map((box) => Number(box[2])),
+    ordered.slice(0, 8),
+  );
+  const colours = boxes.map((box) => box[1]).join('');
+  assert.equal(new Set(colours.match(/#[a-f0-9]{6}/g)).size, 16);
+  assert.doesNotMatch(colours, /#fde9c8|#fdd8d8|#dc2626/);
+  assert.match(shown, /Track 41<small>running · no color/);
+  assert.match(shown, /<div class="card"><a [^>]*>app#41<\/a>/);
+});
+
+test('toggling one box preserves the other tints and never colours a runner by its track alone', () => {
+  const found = sprint([41, 3, 12, 9, 40]);
+  const render = (query: string) => page(found, now, undefined, new URLSearchParams(query));
+  const initial = render('');
+  assert.doesNotMatch(initial, /card tinted/);
+  assert.match(initial, /aria-checked="false" href="\?leads=plans-9"[^>]*>Track 9/);
+  assert.match(text(initial), /Track 9 running/);
+  assert.match(text(initial), /app#9 Track 9 · Direct/);
+  const one = render('leads=plans-9');
+  assert.match(one, /href="\?leads=plans-9&#38;only=1">Show only selected/);
+  assert.match(one, /aria-checked="true" href="\?"[^>]*>Track 9/);
+  assert.match(one, /href="\?leads=plans-9%2Cplans-40"[^>]*>Track 40/);
+  assert.equal(one.match(/card tinted/g)?.length, 1);
+  const both = render('leads=plans-9,plans-40');
+  assert.match(both, /href="\?leads=plans-40"[^>]*>Track 9/);
+  assert.equal(both.match(/card tinted/g)?.length, 2);
+  for (const n of [9, 40]) {
+    const style = new RegExp(`<a class="lead tinted" style="([^"]+)"[^>]*>Track ${n}<`).exec(both)?.[1];
+    assert.ok(both.includes(`class="card tinted" style="${style}"><a href="work?item=app%23${n}"`));
+  }
+  const board = render('leads=plans-9&only=1').split('<h2>Board')[1] ?? '';
+  assert.match(board, /app#9/);
+  assert.match(board, /run-9/);
+  assert.doesNotMatch(board, /app#12|run-12|app#3/);
+  assert.match(render('leads=&only=1'), /No work on the board/);
+});
+
+test('a Gen card follows the ledger issue key even when its run names a different track', () => {
+  const found = sprint([9, 12]);
+  const rows = found.gen.rows.map((row) => ({
+    ...row,
+    item: row.track.endsWith('#9') ? 'sample/app#12' : 'sample/app#99',
+  }));
+  const shown = page({ ...found, gen: { ...found.gen, rows } }, now, 'Gen', new URLSearchParams('leads=plans-12'));
+  assert.match(shown, /class="card tinted" [^>]*><a [^>]*>app#12<\/a>/);
+  assert.match(shown, /class="card"><a [^>]*>app#99<\/a>/);
+  assert.match(text(shown), /app#12 Track 12 · Gen/);
+});
+
+test('a lead tint cannot cover the amber time warning', () => {
+  const samples = Array.from({ length: MIN_SAMPLES }, (_, i) => ({
+    table: 'issue',
+    item: `old#${i}`,
+    stage: 'landed',
+    ended: at,
+    writing_minutes: 8,
+    checking_minutes: 2,
+  }));
+  const late = { table: 'issue', item: 'app#9', stage: 'drafting', stage_minutes: 10 };
+  const found = { ...sprint([9]), shipru: { generated_utc: at, rows: [...samples, late] } };
+  assert.match(
+    page(found, now, undefined, new URLSearchParams('leads=plans-9')),
+    /background:#fde9c8;--day:[^>]*><a [^>]*>app#9<\/a>/,
+  );
+  assert.match(page(found, now, undefined, new URLSearchParams('leads=')), /background:#fde9c8"><a [^>]*>app#9<\/a>/);
+});
+
+test('a broken lead filter leaves all track counts and cards visible without echoing rejected values', () => {
+  const found = sprint([9]);
+  const unfiltered = page(found, now);
+  for (const search of [
+    'only=rejected',
+    'leads=plans-9,rejected&only=1',
+    'leads=plans-9&leads=rejected',
+    'only=1&only=rejected',
+  ]) {
+    const query = new URLSearchParams(search);
+    const shown = page(found, now, undefined, query);
+    assert.match(shown, /Invalid lead selection/);
+    assert.equal(query.toString(), '');
+    assert.equal(shown.replace('<p class="problem">Invalid lead selection.</p>', ''), unfiltered);
+  }
+});
+
+test('Show only selected cannot show unrelated work when the lead record is unavailable', () => {
+  const shown = page({ ...sprint([9]), gen: {} }, now, undefined, new URLSearchParams('only=1'));
+  assert.match(shown, /Selected work is not known/);
+  assert.doesNotMatch(shown, /app#3|No work on the board|All \(0\)/);
 });
