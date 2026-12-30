@@ -24,6 +24,7 @@ test('the menu holds the approved pages and nothing else (Work and Shipru added 
       'Neo',
       'Router',
       'Priorities',
+      'Sprints',
       'Plan',
       'Work',
       'Delivery',

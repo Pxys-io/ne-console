@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { page } from '../src/sprints.ts';
+
+const now = new Date('2026-12-30T18:00:00Z');
+const generated_utc = now.toISOString();
+const url = 'https://example.org/plan';
+const counts = {
+  planned: 8,
+  added: 2,
+  finished: 5,
+  not_planned: 1,
+  moved: 2,
+  left: 0,
+  open: 2,
+  ad_hoc: 3,
+  ad_hoc_finished: 2,
+};
+const running = {
+  week: 'Sprint 2',
+  title: 'Current plan',
+  url,
+  starts: '2026-12-30T08:00:00Z',
+  due: '2027-01-05',
+  closed_at: null,
+  retro: null,
+  note: null,
+  counts,
+  tracks: [],
+  items: [],
+  ad_hoc: [],
+};
+const closed = {
+  ...running,
+  week: 'Sprint 1',
+  title: 'Past plan',
+  starts: '2026-12-23T08:00:00Z',
+  due: '2026-12-29',
+  closed_at: '2026-12-29T22:00:00Z',
+  retro: 'Start earlier',
+  note: 'Short week',
+};
+const track = {
+  track: 'tasks#1',
+  title: 'Delivery',
+  url,
+  focus: true,
+  goal: 'Send reports',
+  by_sunday: null,
+  priorities: [{ text: 'Check totals', state: 'done' }],
+};
+const item = {
+  item: 'work#1',
+  title: 'Report',
+  url,
+  track: track.track,
+  added: false,
+  was_ad_hoc: false,
+  state: 'moved',
+  why: "waits for Friday's data",
+};
+const extra = {
+  item: 'work#4',
+  title: 'Repair',
+  url,
+  track: null,
+  state: 'open',
+  opened: '2026-12-21',
+  begun: false,
+  verdict: null,
+  why: null,
+};
+const show = (...rows: unknown[]) => page({ generated_utc, rows }, now);
+
+test('the running sprint comes first but never supplies the last closed score', () => {
+  const body = show(closed, { ...running, counts: { ...counts, planned: 10, open: 4 } });
+  assert.match(body, /<b>2<\/b><span>Sprints recorded/);
+  assert.match(body, /<b>50%<\/b><span>Finished last sprint/);
+  assert.match(body, /Current plan.*2026-12-30 to 2027-01-05.*still running.*Past plan.*5 of 10 finished \(50%\)/);
+  assert.match(body, /8 planned, 2 added: 5 finished, 1 dropped, 2 moved, 0 left, 2 open/);
+  assert.match(body, /Retro: Start earlier.*Note: Short week/);
+  assert.doesNotMatch(show(running), /Retro:|Note:|counts disagree/);
+});
+
+test('added finishes, moved reasons and dropped work stay with their own track', () => {
+  const body = show({
+    ...running,
+    tracks: [track, { ...track, track: 'tasks#2', title: 'Cleanup', focus: false }],
+    items: [
+      item,
+      { ...item, item: 'work#2', state: 'finished', added: true, was_ad_hoc: true, why: null },
+      { ...item, item: 'work#3', track: 'tasks#2', state: 'not planned', why: null },
+      { ...item, item: 'work#5', title: 'Other', track: null },
+    ],
+  });
+  assert.match(body, /<details><summary>.*Delivery.*1 planned, 1 finished.*should be true by Sunday: not written/);
+  assert.match(
+    body,
+    /moved — waits for Friday&#39;s data.*finished \(began ad hoc\).*Send reports.*Check totals — done<\/li><\/ul><\/details>/,
+  );
+  assert.match(body, /Small jobs.*Cleanup.*dropped — no reason given.*Not on a track.*Other/);
+});
+
+test('unbegun issues remain visible oldest first without inflating the begun count or finished share', () => {
+  const ad_hoc = [
+    { ...extra, item: 'work#5', title: 'Newer', opened: '2026-12-29', begun: true },
+    extra,
+    {
+      ...extra,
+      item: 'work#6',
+      title: 'Patch',
+      begun: true,
+      state: 'finished',
+      verdict: 'planned',
+      why: 'Predictable',
+    },
+    { ...extra, item: 'work#7', title: 'Outage', begun: true, state: 'finished', verdict: 'ad hoc' },
+  ];
+  const body = show({ ...running, ad_hoc });
+  assert.match(body, /Beside the plan: 3 issues, 2 finished, 29% of the 7 finished/);
+  assert.match(body, /Should have been planned.*Patch.*finished — no track — Predictable.*Rightly ad hoc.*Outage/);
+  assert.match(body, /Not judged yet.*Repair.*open for 9 days.*Newer.*open for 1 day/);
+  assert.match(show({ ...closed, ad_hoc }), /Repair.*open for 8 days/);
+});
+
+test('unreadable, stale or partial records cannot report a sprint count or a previous score', () => {
+  for (const [body, reason] of [
+    [page({}, now), /could not be read/],
+    [page({ generated_utc: '2026-12-30T15:00:00Z', rows: [closed] }, now), /out of date/],
+    [page({ generated_utc: '2026-12-30T15:00:00Z', valid_until: generated_utc, rows: [closed] }, now), /out of date/],
+    [page({ generated_utc: '2026-12-31T18:00:00Z', rows: [closed] }, now), /malformed/],
+    [show(closed, closed), /malformed/],
+    [show(running, { ...closed, closed_at: null }), /malformed/],
+    [show(closed, { ...running, counts: { planned: 1 } }), /malformed/],
+    [show({ ...running, items: [item] }), /malformed/],
+  ] as const) {
+    assert.match(body, /The sprints are not known/);
+    assert.match(body, reason);
+    assert.equal(body.match(/<b>not known<\/b>/g)?.length, 2);
+    assert.doesNotMatch(body, /Past plan/);
+  }
+});
+
+test('inconsistent results are shown with a warning', () => {
+  assert.match(show({ ...closed, counts: { ...counts, left: 4 } }), /4 left, 2 open.*counts disagree/);
+});
+
+test('record text cannot inject markup and credentialed or non-HTTPS links stay plain', () => {
+  const body = show({
+    ...running,
+    title: '<b>Plan</b>',
+    tracks: [{ ...track, url: 'https://user@example.org/' }],
+    items: [{ ...item, url: 'javascript:bad()', why: '<script>' }],
+    ad_hoc: [{ ...extra, url: 'https://:pass@example.org/' }],
+  });
+  assert.match(body, /href="https:\/\/example.org\/plan".*&#60;b&#62;Plan/);
+  assert.doesNotMatch(body, /user@|pass@|javascript:|<script>/);
+});

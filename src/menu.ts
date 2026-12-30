@@ -17,6 +17,7 @@ export const MENU: Menu = {
     ...AGENTS.map(({ slug, title }): Item => ({ slug, title, group: 'Products' })),
     { slug: 'router', title: 'Router', group: 'Products' },
     { slug: 'priorities', title: 'Priorities', group: 'Organisation' },
+    { slug: 'sprints', title: 'Sprints', group: 'Organisation' },
     { slug: 'plan', title: 'Plan', group: 'Organisation' },
     { slug: 'work', title: 'Work', group: 'Organisation' },
     { slug: 'delivery', title: 'Delivery', group: 'Organisation' },
