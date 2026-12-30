@@ -57,13 +57,19 @@ test('a missing waiting record says not known, never an empty queue', async () =
   assert.doesNotMatch(html, /No breaks are waiting|No audits are waiting/);
 });
 
-test('a waiting record over two days old is out of date with its reason', async () => {
+test('a waiting record over two days old is out of date but still shows its items', async () => {
   const old = new Date(now.getTime() - 3 * 86_400_000).toISOString();
-  const found = await read(
-    store({ [WAITING]: JSON.stringify({ generated_at: old, queue: [{ review: 'break', headline: 'Old' }] }) }),
-    now,
-  );
-  assert.match(page(found, now), /out of date.*written/i);
+  const queue = [
+    { review: 'break', headline: 'Old break' },
+    { review: 'audit', headline: 'Old audit' },
+    { review: 'other', headline: 'Old other' },
+  ];
+  const found = await read(store({ [WAITING]: JSON.stringify({ generated_at: old, queue }) }), now);
+  const html = page(found, now);
+  assert.match(html, /out of date.*written/i);
+  assert.match(html, /Old break/);
+  assert.match(html, /Old audit/);
+  assert.match(html, /Old other/);
 });
 
 test('an unconfigured store never reads as an empty decided list', async () => {
@@ -73,7 +79,7 @@ test('an unconfigured store never reads as an empty decided list', async () => {
   assert.match(html, /some records are not known/i);
 });
 
-test('the 200-record cap keeps the newest decided_at, not the last keys', async () => {
+test('the 200-record cap fetches at most 200 and keeps the newest decided_at, not the last keys', async () => {
   const files: Record<string, string> = {};
   for (let at = 0; at < 200; at += 1) {
     const hour = String(Math.floor(at / 60)).padStart(2, '0');
@@ -87,7 +93,23 @@ test('the 200-record cap keeps the newest decided_at, not the last keys', async 
     decided_at: '2026-12-30T11:00:00Z',
     verdict: 'newest-aaa',
   });
-  const html = page(await read(store(files), now), now);
+  let decisionReads = 0;
+  const found = await read(
+    {
+      list: async (prefix) =>
+        Object.keys(files)
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => ({ key, modified: now })),
+      get: async (key) => {
+        if (key.startsWith(DECIDED)) decisionReads += 1;
+        if (!(key in files)) throw new Error('NoSuchKey');
+        return files[key] as string;
+      },
+    },
+    now,
+  );
+  const html = page(found, now);
+  assert.ok(decisionReads <= 200, `read ${decisionReads} decisions`);
   assert.match(html, /Verdict: newest-aaa/);
   assert.doesNotMatch(html, /Verdict: old-0</);
 });
@@ -95,7 +117,7 @@ test('the 200-record cap keeps the newest decided_at, not the last keys', async 
 test('malformed entries are unknown, valid ones kept', async () => {
   const waiting = {
     generated_at: now.toISOString(),
-    queue: [{ review: 'break', headline: 'Good break' }, null, 'bad', {}],
+    queue: [{ review: 'break', headline: 'Good break' }, null, 'bad', {}, { review: 'break' }, { review: 'audit' }],
   };
   const files = {
     [WAITING]: JSON.stringify(waiting),
@@ -111,6 +133,59 @@ test('malformed entries are unknown, valid ones kept', async () => {
   assert.match(html, /some records are not known/);
   assert.doesNotMatch(html, /records are current/);
   assert.doesNotMatch(html, /<pre>\{\}<\/pre>/);
+  assert.doesNotMatch(html.slice(0, html.indexOf('Decided, newest first')), /<h3>\(untitled\)<\/h3>/);
+});
+
+test('a decision with only decided_at is unknown, never an untitled decision', async () => {
+  const files = {
+    [WAITING]: JSON.stringify({ generated_at: now.toISOString(), queue: [] }),
+    [`${DECIDED}2026-12-30/incomplete.json`]: JSON.stringify({ decided_at: '2026-12-30T10:00:00Z' }),
+  };
+  const html = page(await read(store(files), now), now);
+  assert.match(html, /decided records are not known/i);
+  assert.doesNotMatch(html, /No decisions are recorded/);
+  assert.doesNotMatch(html, /<h3>\(untitled\)<\/h3>/);
+});
+
+test('bare dates and impossible days do not establish freshness or order', async () => {
+  const bare = page(
+    await read(
+      store({
+        [WAITING]: JSON.stringify({
+          generated_at: '2026-12-30',
+          queue: [{ review: 'break', headline: 'Shown' }],
+        }),
+      }),
+      now,
+    ),
+    now,
+  );
+  assert.match(bare, /lacks generated_at/);
+  assert.doesNotMatch(bare, /records are current/);
+  const impossible = page(
+    await read(
+      store({
+        [WAITING]: JSON.stringify({
+          generated_at: '2026-02-30T10:00:00Z',
+          queue: [],
+        }),
+        [`${DECIDED}2026-12-30/bad-day.json`]: JSON.stringify({
+          decided_at: '2026-02-30T10:00:00Z',
+          verdict: 'never',
+        }),
+        [`${DECIDED}2026-12-30/bare.json`]: JSON.stringify({
+          decided_at: '2026-12-30',
+          verdict: 'bare',
+        }),
+      }),
+      now,
+    ),
+    now,
+  );
+  assert.match(impossible, /lacks generated_at/);
+  assert.match(impossible, /Some decided records are not known/);
+  assert.doesNotMatch(impossible, /never|bare/);
+  assert.doesNotMatch(impossible, /records are current/);
 });
 
 test('a decided record that cannot be read is not an empty list', async () => {

@@ -4,7 +4,7 @@
  */
 import { heading, problems as problemLines, verdict } from './blocks.ts';
 import { html } from './page.ts';
-import { clock, type Json, num, object, text, time } from './record.ts';
+import { clock, instant, type Json, num, object, text } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** The waiting queue, one record with its queue and generated_at. */
@@ -14,6 +14,8 @@ export const DECIDED = 'crucible/trader/exception_decisions/';
 const DAYS = 60;
 const MAX_DECISIONS = 200;
 const WAITING_MAX_MS = 2 * 86_400_000;
+const BREAK_REVIEW = 'break';
+const AUDIT_REVIEW = 'audit';
 
 export type Read = { waiting?: Json; decided?: Json[]; problems?: string[] };
 
@@ -69,6 +71,19 @@ const DECISION: Field[] = [
 const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** A queue item is only usable when it names itself, so a bare review kind is not shown as an untitled item. */
+const identified = (row: Json): boolean => text(row.headline).trim() !== '' || text(row.proposal_id).trim() !== '';
+
+/** Break and audit items need a title; unfamiliar review kinds are kept raw as long as they are not empty objects. */
+const queueItemOk = (row: unknown): row is Json => {
+  if (!isObject(row) || Object.keys(row).length === 0) return false;
+  const review = text(row.review);
+  return review === BREAK_REVIEW || review === AUDIT_REVIEW ? identified(row) : true;
+};
+
+/** A decision is only usable when it has a real instant and a verdict, not an undated or empty object. */
+const decidedOk = (row: Json): boolean => instant(row.decided_at) !== undefined && text(row.verdict).trim() !== '';
+
 const parsed = (raw: string): Json | undefined => {
   try {
     const found: unknown = JSON.parse(raw);
@@ -96,24 +111,43 @@ export async function read(s3: S3 | undefined, now = new Date()): Promise<Read> 
   }
   const cutoff = new Date(now.getTime() - (DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
   const keys = listed.value
-    .map((item) => item.key)
-    .filter((key) => {
+    .map((item, index) => ({
+      key: item.key,
+      modified: item.modified instanceof Date ? item.modified.getTime() : Number.NaN,
+      index,
+    }))
+    .filter(({ key }) => {
       const match = /^(.*\/)(\d{4}-\d{2}-\d{2})\/[^/]+\.json$/.exec(key);
-      return match?.[1] === DECIDED && match[2] !== undefined && match[2] >= cutoff;
-    });
+      return (
+        match?.[1] === DECIDED &&
+        match[2] !== undefined &&
+        match[2] >= cutoff &&
+        instant(`${match[2]}T00:00:00Z`) !== undefined
+      );
+    })
+    // Choose the newest objects to fetch before reading, so the request count stays within the cap.
+    .sort((a, b) => {
+      const left = Number.isFinite(a.modified) ? a.modified : Number.NEGATIVE_INFINITY;
+      const right = Number.isFinite(b.modified) ? b.modified : Number.NEGATIVE_INFINITY;
+      return left === right ? b.index - a.index : right - left;
+    })
+    .slice(0, MAX_DECISIONS)
+    .map(({ key }) => key);
   const reads = await Promise.allSettled(keys.map((key) => s3.get(key)));
   let unread = 0;
-  const decided: Json[] = [];
+  const decided: { row: Json; at: number }[] = [];
   for (const one of reads) {
     const decision = one.status === 'fulfilled' ? parsed(one.value) : undefined;
-    if (decision && time(decision.decided_at) !== undefined) decided.push(decision);
+    const at = decision === undefined ? undefined : instant(decision.decided_at);
+    if (decision !== undefined && at !== undefined && decidedOk(decision)) decided.push({ row: decision, at });
     else unread += 1;
   }
   if (unread) problems.push('Some decided records are not known: they could not be read.');
   if (keys.length === 0 || decided.length > 0)
     found.decided = decided
-      .sort((a, b) => (time(b.decided_at)?.getTime() ?? 0) - (time(a.decided_at)?.getTime() ?? 0))
-      .slice(0, MAX_DECISIONS);
+      .sort((a, b) => b.at - a.at)
+      .slice(0, MAX_DECISIONS)
+      .map(({ row }) => row);
   return found;
 }
 
@@ -166,18 +200,19 @@ export function page(found: Read, now: Date): string {
   let queue: Json[] | undefined;
   let partial = false;
   if (waiting !== undefined) {
-    const written = time(waiting.generated_at);
+    const written = instant(waiting.generated_at);
     if (written === undefined) {
       problems.push('The waiting record is not known: it lacks generated_at.');
-    } else if (now.getTime() - written.getTime() > WAITING_MAX_MS) {
-      problems.push(`The waiting record is out of date: it was written ${clock(written)}.`);
-    } else if (!Array.isArray(waiting.queue)) {
+    } else if (now.getTime() - written > WAITING_MAX_MS) {
+      problems.push(`The waiting record is out of date: it was written ${clock(new Date(written))}.`);
+    }
+    if (!Array.isArray(waiting.queue)) {
       problems.push('The waiting record is not known: it lacks queue.');
     } else {
       const rows: Json[] = [];
       let bad = 0;
       for (const entry of waiting.queue) {
-        if (isObject(entry) && Object.keys(entry).length > 0) rows.push(entry);
+        if (queueItemOk(entry)) rows.push(entry);
         else bad += 1;
       }
       if (bad) {
@@ -195,9 +230,9 @@ export function page(found: Read, now: Date): string {
 
   let waitingBody = '<p>The waiting items are not known.</p>';
   if (queue !== undefined) {
-    const breaks = oldest(queue.filter((row) => text(row.review) === 'break'));
-    const audits = oldest(queue.filter((row) => text(row.review) === 'audit'));
-    const other = queue.filter((row) => text(row.review) !== 'break' && text(row.review) !== 'audit');
+    const breaks = oldest(queue.filter((row) => text(row.review) === BREAK_REVIEW));
+    const audits = oldest(queue.filter((row) => text(row.review) === AUDIT_REVIEW));
+    const other = queue.filter((row) => text(row.review) !== BREAK_REVIEW && text(row.review) !== AUDIT_REVIEW);
     waitingBody = [
       heading('Decide these: each difference between our books and IB'),
       breaks.length
