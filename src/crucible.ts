@@ -561,6 +561,7 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
   const statementSkipped = found.statementsSkipped ?? 0;
   const statementRecord = found.statements;
   const positionList = positionsOf(statementRecord);
+  const statementDayMatches = statementDay !== undefined && text(statementRecord?.trading_day) === statementDay;
   const staleStatement =
     statementDay !== undefined && calendarDaysBehind(statementDay, now) > LATEST_DAY_MAX_DAYS
       ? `The broker holdings table is out of date: its newest statement is for ${statementDay}, more than ${LATEST_DAY_MAX_DAYS} calendar days ago.`
@@ -569,7 +570,7 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
     ['Trading day', 'Symbol', 'Shares'],
     (positionList ?? []).map((row) => ({
       cells: [
-        statementDay !== undefined && text(row.trading_day) === statementDay ? statementDay : 'unknown',
+        statementDayMatches && text(row.trading_day) === statementDay ? statementDay : 'unknown',
         text(row.symbol) || text(row.ticker),
         String(sharesOf(row) ?? '–'),
       ],

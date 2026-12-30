@@ -160,6 +160,25 @@ test('a holding row whose trading_day is missing or differs from the key date sh
   assert.match(html, /<h3>What the broker reports holding for 2026-12-23<\/h3>/);
 });
 
+test('a statement whose own trading_day is missing or differs shows dated rows as unknown', async () => {
+  const missing = await render({
+    [statementKey('2026-12-23')]: JSON.stringify({
+      positions: [{ trading_day: '2026-12-23', symbol: 'NO_STATEMENT_DAY', shares: 1 }],
+    }),
+  });
+  assert.match(missing, /<h3>What the broker reports holding for 2026-12-23<\/h3>/);
+  assert.match(missing, /<td[^>]*>unknown<\/td><td>NO_STATEMENT_DAY<\/td><td>1<\/td>/);
+  assert.doesNotMatch(missing, /<td[^>]*>2026-12-23<\/td><td>NO_STATEMENT_DAY<\/td>/);
+  const differs = await render({
+    [statementKey('2026-12-23')]: JSON.stringify({
+      trading_day: '2026-12-22',
+      positions: [{ trading_day: '2026-12-23', symbol: 'WRONG_STATEMENT_DAY', shares: 2 }],
+    }),
+  });
+  assert.match(differs, /<td[^>]*>unknown<\/td><td>WRONG_STATEMENT_DAY<\/td><td>2<\/td>/);
+  assert.doesNotMatch(differs, /<td[^>]*>2026-12-23<\/td><td>WRONG_STATEMENT_DAY<\/td>/);
+});
+
 test('a missing or unreadable broker statement says the holdings table is not known', async () => {
   const missing = await render({});
   assert.match(missing, /Not known: the broker statement is missing or could not be read\./);
