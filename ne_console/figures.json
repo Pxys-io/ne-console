@@ -85,6 +85,16 @@
     },
     {
       "page": "costs",
+      "label": "Matches the AWS bill",
+      "unit": "text",
+      "check": "script",
+      "sources": {
+        "health": "ops/checks/cost_ledger/health.json"
+      },
+      "sql": "select case json_extract(j,'$.reconciliation') when 'pass' then 'yes' when 'fail' then 'no' end from health_doc"
+    },
+    {
+      "page": "costs",
       "label": "Paid GitHub Actions minutes today, whole organisation",
       "unit": "text",
       "check": "script",

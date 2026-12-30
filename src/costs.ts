@@ -5,11 +5,12 @@
 import { plain, type Signal, type Tile, type Tone, table, top, usd, verdict, worst } from './blocks.ts';
 import { line } from './chart.ts';
 import { html } from './page.ts';
-import { fresh, type Json, json, list, num, object, text } from './record.ts';
+import { fresh, instant, type Json, json, list, missing, num, object, text } from './record.ts';
 import type { S3 } from './s3.ts';
 
 /** The cost ledger's table: one row per line, `total` first. */
 export const COSTS = 'ops/checks/cost_ledger/table.json';
+export const HEALTH = 'ops/checks/cost_ledger/health.json';
 /** The Actions meter: today's paid minutes by repository, projected against the record's own daily cap. */
 export const MINUTES = 'ops/checks/actions-workflows/today.json';
 /**
@@ -28,19 +29,35 @@ export const LEDGER_MAX_MS = 6 * 3_600_000;
 /** The meter writes every two hours; three missed runs make its figures out of date. */
 const MINUTES_MAX_MS = 6 * 3_600_000;
 
-export type Read = { ledger: Json; minutes: Json; minutesCheck?: Json; shadow?: Json; problem?: string };
+export type Read = { ledger: Json; minutes: Json; minutesCheck?: Json; shadow?: Json; health?: Json; problem?: string };
 
 export async function read(s3: S3 | undefined): Promise<Read> {
   if (s3 === undefined) return { ledger: {}, minutes: {}, problem: 'No records bucket is set.' };
-  const [ledger, minutes, minutesCheck, shadow] = await Promise.all([
+  const [ledger, minutes, minutesCheck, shadow, health] = await Promise.all([
     json(s3, COSTS),
     json(s3, MINUTES),
     json(s3, MINUTES_CHECK),
     json(s3, SHADOW),
+    json(s3, HEALTH),
   ]);
   return list(ledger.rows).length
-    ? { ledger, minutes, minutesCheck, shadow }
-    : { ledger, minutes, minutesCheck, shadow, problem: 'The cost ledger could not be read.' };
+    ? { ledger, minutes, minutesCheck, shadow, health }
+    : { ledger, minutes, minutesCheck, shadow, health, problem: 'The cost ledger could not be read.' };
+}
+
+function billProblem(health: Json, now: Date): string | undefined {
+  if (!Object.keys(health).length) return 'The AWS bill check could not be read.';
+  // Only generated_utc sets the 24-hour limit, regardless of the ledger's cadence.
+  const at = instant(health.generated_utc);
+  if (at === undefined || at > now.getTime()) return 'The AWS bill check has no valid generated_utc.';
+  if (now.getTime() - at > 24 * 3_600_000) return 'The AWS bill check is out of date.';
+  if (health.reconciliation !== 'pass' && health.reconciliation !== 'fail')
+    return 'The AWS bill check has no valid reconciliation.';
+  return missing(
+    health,
+    { aws_ledger_usd: 'number', aws_reference_usd: 'number', aws_gap_usd: 'number' },
+    'AWS bill check',
+  );
 }
 
 const daysIn = (period: string): number => {
@@ -159,6 +176,9 @@ export function page(found: Read, now: Date): string {
     const points = Object.entries(object(row.used_pct)).filter(([, value]) => typeof value === 'number');
     return { label: text(row.label) || text(row.model), used: num(points.at(-1)?.[1]), resets: text(row.week_resets) };
   });
+  const health = found.health ?? {};
+  const bill = billProblem(health, now);
+  const matches = health.reconciliation === 'pass';
   const numbers: Tile[] = [
     {
       label: 'Spent this month',
@@ -177,6 +197,14 @@ export function page(found: Read, now: Date): string {
       value: ledger.problem ? '–' : String(over.length),
       note: ledger.problem ? 'the ledger is not current' : `${staleLines.length} on stale data`,
       tone: ledger.problem ? 'unknown' : over.length ? 'bad' : 'good',
+    },
+    {
+      label: 'Matches the AWS bill',
+      value: bill ? 'unknown' : matches ? 'yes' : 'no',
+      note:
+        bill ??
+        `ledger ${usd(num(health.aws_ledger_usd))}, AWS ${usd(num(health.aws_reference_usd))}, gap ${usd(num(health.aws_gap_usd))}`,
+      tone: bill ? 'plain' : matches ? 'good' : 'bad',
     },
     {
       label: 'Paid GitHub Actions minutes today, whole organisation',
@@ -229,6 +257,7 @@ export function page(found: Read, now: Date): string {
     top(said, tone, numbers, {
       problems: [ledger.problem, minutesProblem, minutesCheck.problem ?? checkSilent, ...capped],
       signals: [
+        ['AWS bill check', bill ? 'unknown' : 'plain'],
         ...staleLines.map((row): Signal => [`${text(row.service) || text(row.line_id)} (stale data)`, 'unknown']),
         ...unbudgeted.map(
           (row): Signal => [`${text(row.service) || text(row.line_id)} (spends with no budget)`, 'unknown'],
