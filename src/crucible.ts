@@ -15,22 +15,10 @@ export const KEYS = {
   orders: 'crucible/trader/execution_shortfall/',
   books: 'crucible/trader/order_books/',
   reconciliations: 'crucible/trader/reconciliation/',
-  positions: 'crucible/trader/positions/',
-  breaks: 'crucible/trader/breaks/',
+  positions: '[proxy-redacted:generic-api-key:26chars]',
+  breaks: '[proxy-redacted:generic-api-key:23chars]',
   champions: 'crucible/champions/',
 };
-/** The trader's folder names for statements and breaks, newest layout first; older names are read too. */
-const POSITION_PREFIXES = [
-  KEYS.positions,
-  'crucible/trader/broker_positions/',
-  'crucible/trader/broker/positions/',
-  'crucible/trader/broker_statements/',
-];
-const BREAK_PREFIXES = [
-  KEYS.breaks,
-  'crucible/trader/reconciliation_breaks/',
-  'crucible/trader/reconciliation/breaks/',
-];
 /** The model slots, each with its own champion record. */
 const SLOTS: Record<string, string> = { r: 'Research', m: 'Model', s: 'Sizing', u: 'Universe' };
 /** A trading record older than this is out of date: a long weekend is four days. */
@@ -58,7 +46,7 @@ export type Read = {
 async function newest(s3: S3, prefix: string, count: number): Promise<Json[]> {
   const keys = (await s3.list(prefix))
     .map((item) => item.key)
-    .filter((key) => /\d{4}-\d{2}-\d{2}\.json$/.test(key))
+    .filter((key) => key.startsWith(prefix) && /^\d{4}-\d{2}-\d{2}\.json$/.test(key.slice(prefix.length)))
     .sort()
     .slice(-count);
   const read = await Promise.allSettled(keys.map((key) => s3.get(key)));
@@ -73,28 +61,24 @@ async function newest(s3: S3, prefix: string, count: number): Promise<Json[]> {
   });
 }
 
-/** The newest dated record under the first prefix that has one. */
-async function latestOf(s3: S3, prefixes: string[]): Promise<{ record?: Json; day: string; unread?: boolean }> {
-  for (const prefix of prefixes) {
-    let keys: string[] = [];
-    try {
-      keys = (await s3.list(prefix))
-        .map((item) => item.key)
-        .filter((key) => /\d{4}-\d{2}-\d{2}\.json$/.test(key))
-        .sort();
-    } catch {
-      continue;
+async function latestOf(s3: S3, prefix: string): Promise<{ record?: Json; day: string; unread?: boolean }> {
+  const found: { key: string; day: string }[] = [];
+  try {
+    for (const { key } of await s3.list(prefix)) {
+      const day = /^(\d{4}-\d{2}-\d{2})\.json$/.exec(key.slice(prefix.length))?.[1];
+      if (key.startsWith(prefix) && day !== undefined) found.push({ key, day });
     }
-    const key = keys.at(-1);
-    if (key === undefined) continue;
-    const day = key.match(/(\d{4}-\d{2}-\d{2})\.json$/)?.[1] ?? '';
-    try {
-      return { record: object(JSON.parse(await s3.get(key))), day };
-    } catch {
-      return { day, unread: true };
-    }
+  } catch {
+    return { day: '', unread: true };
   }
-  return { day: '' };
+  found.sort((a, b) => a.day.localeCompare(b.day) || a.key.localeCompare(b.key));
+  const newest = found.at(-1);
+  if (newest === undefined) return { day: '' };
+  try {
+    return { record: object(JSON.parse(await s3.get(newest.key))), day: newest.day };
+  } catch {
+    return { day: newest.day, unread: true };
+  }
 }
 
 /** Read every record the page shows. `research` holds the performance record, `trading` the trader's. */
@@ -109,8 +93,8 @@ export async function read(research: S3 | undefined, trading: S3 | undefined): P
     newest(trading, KEYS.orders, 1),
     newest(trading, KEYS.books, 1),
     newest(trading, KEYS.reconciliations, RECONCILIATIONS),
-    latestOf(trading, POSITION_PREFIXES),
-    latestOf(trading, BREAK_PREFIXES),
+    latestOf(trading, KEYS.positions),
+    latestOf(trading, KEYS.breaks),
     Promise.all(
       Object.keys(SLOTS).map((slot) =>
         trading
@@ -138,13 +122,10 @@ export async function read(research: S3 | undefined, trading: S3 | undefined): P
   if (positions.status === 'fulfilled') {
     const one = positions.value;
     if (one.record) Object.assign(found, { positions: one.record, positionDay: one.day });
-    else found.problems.push('Not known: the latest broker statement could not be read.');
   }
   if (breaks.status === 'fulfilled') {
     const one = breaks.value;
     if (one.record) Object.assign(found, { breaks: one.record, breaksDay: one.day });
-    else if (!Array.isArray(found.reconciliations.at(-1)?.breaks))
-      found.problems.push('Not known: the latest reconciliation breaks could not be read.');
   }
   if (champions.status === 'fulfilled') found.champions = champions.value;
   return found;
@@ -303,101 +284,127 @@ export function todayBook(found: Read, now: Date): Omit<Tile, 'label'> {
 
 /** A calendar day more than four days before `now`'s day, or not a real day. */
 const LATEST_DAY_MAX_DAYS = 4;
-function tooOld(day: string, now: Date): boolean {
-  const at = new Date(`${day}T00:00:00Z`);
-  if (Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== day) return true;
-  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
-  return (today - at.getTime()) / 86_400_000 > LATEST_DAY_MAX_DAYS;
-}
 const dayProblem = (day: string, now: Date, what: string): string | undefined => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return `The ${what} does not say its day.`;
-  return tooOld(day, now) ? `The ${what} is out of date: its day is ${day}.` : undefined;
+  const at = new Date(`${day}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(at.getTime()) || at.toISOString().slice(0, 10) !== day)
+    return `The ${what} does not say its day.`;
+  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
+  return (today - at.getTime()) / 86_400_000 > LATEST_DAY_MAX_DAYS
+    ? `The ${what} is out of date: its day is ${day}.`
+    : undefined;
 };
 const pickText = (row: Json, keys: string[]): string => keys.map((key) => text(row[key])).find(Boolean) ?? '';
-const pickNum = (row: Json, keys: string[]): number | undefined => {
-  for (const key of keys) {
-    const value = num(row[key]);
-    if (value !== undefined) return value;
-  }
-  return undefined;
-};
+const pickNum = (row: Json, keys: string[]): number | undefined =>
+  keys.map((key) => num(row[key])).find((value) => value !== undefined);
 const amount = (value: number | undefined): string => (value === undefined ? '–' : String(value));
 const price = (value: number | undefined): string => (value === undefined ? '–' : value.toFixed(2));
 const rowsOf = (record: Json | undefined, keys: string[]): Json[] | undefined => {
   if (record === undefined) return undefined;
-  if (Array.isArray(record)) return record.map(object);
-  for (const key of keys) if (Array.isArray(record[key])) return (record[key] as unknown[]).map(object);
-  return undefined;
+  const list = Array.isArray(record) ? record : keys.map((key) => record[key]).find(Array.isArray);
+  return Array.isArray(list) && list.every((row) => typeof row === 'object' && row !== null && !Array.isArray(row))
+    ? (list as Json[])
+    : undefined;
 };
-
-/** The latest trading day: orders sent, the broker's statement, and the reconciliation with each break. */
+const SYMBOL_FIELDS = ['symbol', 'ticker'];
+const SHARES_FIELDS = ['quantity', 'shares', 'qty'];
+const ORDER_FIELDS = {
+  symbol: SYMBOL_FIELDS,
+  side: ['side', 'action'],
+  quantity: SHARES_FIELDS,
+  decision: ['decision_price', 'decision_px', 'arrival_price'],
+  fill: ['fill_price', 'fill_px'],
+  filled: ['filled_quantity', 'filled_shares', 'filled_qty'],
+  shortfall: ['shortfall_bps', 'shortfall_vs_decision_bps', 'slippage_bps', 'shortfall'],
+};
+const ORDER_NUMBERS = ['quantity', 'decision', 'fill', 'filled', 'shortfall'] as const;
+const validOrder = (o: Json): boolean =>
+  pickText(o, ORDER_FIELDS.symbol) !== '' &&
+  pickText(o, ORDER_FIELDS.side) !== '' &&
+  ORDER_NUMBERS.every((field) => pickNum(o, ORDER_FIELDS[field]) !== undefined);
+const BREAK_BY_FIELDS = ['difference', 'delta', 'diff', 'amount', 'amount_usd', 'by', 'shares', 'quantity'];
+const BREAK_TEXT_FIELDS = [...BREAK_BY_FIELDS, 'note'];
+const validPosition = (row: Json): boolean =>
+  pickText(row, SYMBOL_FIELDS) !== '' && pickNum(row, SHARES_FIELDS) !== undefined;
+const breakWhat = (row: Json): string => {
+  const symbol = pickText(row, SYMBOL_FIELDS);
+  const field = pickText(row, ['field', 'kind', 'what']);
+  return symbol && field && symbol !== field ? `${symbol} ${field}` : field || symbol || pickText(row, ['note']);
+};
+const breakSide = (row: Json): string => pickText(row, ['side', 'source', 'book']);
+const breakBy = (row: Json): number | undefined => pickNum(row, BREAK_BY_FIELDS);
+const validBreak = (row: Json): boolean =>
+  breakWhat(row) !== '' &&
+  breakSide(row) !== '' &&
+  (breakBy(row) !== undefined || pickText(row, BREAK_TEXT_FIELDS) !== '');
 function latestTradingDay(found: Read, now: Date): { html: string; problems: string[] } {
   const problems: string[] = [];
   const part = (title: string, body: string): string => `<h3>${html(title)}</h3>${body}`;
   const session = found.orders;
-  const ordersDay = tradedOn(session) || text(session?.trading_day);
-  const orders = rowsOf(session && !session.unread ? session : undefined, ['orders']);
+  const ordersDay = tradedOn(session);
+  const rawOrders = rowsOf(session && !session.unread ? session : undefined, ['orders']);
+  const orders = rawOrders?.every(validOrder) ? rawOrders : undefined;
+  const expected = num(object(session?.summary).n_orders);
   const ordersProblem = !session
     ? 'Not known: the latest orders record could not be read.'
     : session.unread
       ? `Not known: the orders record for ${text(session.unread)} could not be read.`
-      : orders === undefined
-        ? 'Not known: the latest orders record has no orders list.'
-        : dayProblem(ordersDay, now, 'latest orders record');
+      : rawOrders === undefined || orders === undefined
+        ? 'Not known: the latest orders record has no valid orders list.'
+        : expected !== undefined && expected !== orders.length
+          ? `Not known: the latest orders record reports ${expected} orders but lists ${orders.length}.`
+          : dayProblem(ordersDay, now, 'latest orders record');
   if (ordersProblem) problems.push(ordersProblem);
   const ordersTable = table(
     ['Symbol', 'Side', 'Shares', 'Decision price', 'Fill price', 'Filled shares', 'Shortfall vs decision (bps)'],
     (ordersProblem ? [] : (orders ?? [])).map((o) => ({
       cells: [
-        pickText(o, ['symbol', 'ticker']),
-        pickText(o, ['side', 'action']),
-        amount(pickNum(o, ['quantity', 'shares', 'qty'])),
-        price(pickNum(o, ['decision_price', 'decision_px', 'arrival_price'])),
-        price(pickNum(o, ['fill_price', 'fill_px'])),
-        amount(pickNum(o, ['filled_quantity', 'filled_shares', 'filled_qty'])),
-        amount(pickNum(o, ['shortfall_bps', 'shortfall_vs_decision_bps', 'slippage_bps', 'shortfall'])),
+        pickText(o, ORDER_FIELDS.symbol),
+        pickText(o, ORDER_FIELDS.side),
+        amount(pickNum(o, ORDER_FIELDS.quantity)),
+        price(pickNum(o, ORDER_FIELDS.decision)),
+        price(pickNum(o, ORDER_FIELDS.fill)),
+        amount(pickNum(o, ORDER_FIELDS.filled)),
+        amount(pickNum(o, ORDER_FIELDS.shortfall)),
       ],
     })),
     ordersProblem ?? 'No orders in the latest session.',
   );
-
   const statement = found.positions;
   const statementDay =
     pickText(statement ?? {}, ['statement_day', 'statement_date', 'trading_day', 'day']) || text(found.positionDay);
-  const positions = rowsOf(statement && !statement.unread ? statement : undefined, [
+  const rawPositions = rowsOf(statement && !statement.unread ? statement : undefined, [
     'positions',
     'holdings',
     'broker_positions',
     'rows',
   ]);
-  const statementProblem = !statement
-    ? 'Not known: the latest broker statement could not be read.'
-    : statement.unread
-      ? `Not known: the broker statement for ${text(statement.unread)} could not be read.`
-      : positions === undefined
-        ? 'Not known: the latest broker statement has no positions list.'
-        : dayProblem(statementDay, now, 'latest broker statement');
-  if (statementProblem) problems.push(statementProblem);
+  const positions = rawPositions?.every(validPosition) ? rawPositions : undefined;
   const account = object(statement?.account);
   const cash = statement
     ? (pickNum(statement, ['cash', 'cash_usd', 'account_cash', 'cash_balance']) ??
       pickNum(account, ['cash', 'cash_usd', 'balance']))
     : undefined;
-  if (!statementProblem && cash === undefined)
-    problems.push("The latest broker statement does not say the account's cash.");
+  const statementProblem = !statement
+    ? 'Not known: the latest broker statement could not be read.'
+    : statement.unread
+      ? `Not known: the broker statement for ${text(statement.unread)} could not be read.`
+      : rawPositions === undefined || positions === undefined
+        ? 'Not known: the latest broker statement has no valid positions list.'
+        : cash === undefined
+          ? "Not known: the latest broker statement does not say the account's cash."
+          : dayProblem(statementDay, now, 'latest broker statement');
+  if (statementProblem) problems.push(statementProblem);
   const statementRows = (statementProblem ? [] : (positions ?? [])).map((row) => ({
-    cells: [pickText(row, ['symbol', 'ticker']), amount(pickNum(row, ['shares', 'quantity', 'qty'])), ''],
+    cells: [pickText(row, SYMBOL_FIELDS), amount(pickNum(row, SHARES_FIELDS)), ''],
   }));
-  if (!statementProblem && positions !== undefined)
-    statementRows.push({ cells: ['Cash', '–', cash === undefined ? 'not known' : usd(cash)] });
+  if (!statementProblem && positions !== undefined) statementRows.push({ cells: ['Cash', '–', usd(cash)] });
   const statementTable = table(
     ['Symbol', 'Shares', 'Cash'],
     statementRows,
     statementProblem ?? 'No positions in the latest broker statement.',
   );
-
   const recon = found.reconciliations.at(-1);
-  const reconDay = text(recon?.trading_day) || text(found.breaksDay);
+  const reconDay = text(recon?.trading_day);
   const reconProblem = !recon
     ? 'Not known: the latest reconciliation record could not be read.'
     : recon.unread
@@ -406,20 +413,27 @@ function latestTradingDay(found: Read, now: Date): { html: string; problems: str
         ? 'Not known: the latest reconciliation record does not say whether the books agree.'
         : dayProblem(reconDay, now, 'latest reconciliation');
   if (reconProblem) problems.push(reconProblem);
+  const inlineRaw = rowsOf(recon && !recon.unread ? recon : undefined, ['breaks']);
+  const inline = inlineRaw?.every(validBreak) ? inlineRaw : undefined;
   const breakRecord = found.breaks;
-  const breakRows = rowsOf(breakRecord && !breakRecord.unread ? breakRecord : undefined, ['breaks', 'rows', 'items']);
-  const inline = rowsOf(recon && !recon.unread ? recon : undefined, ['breaks']);
-  const breaks = breakRows ?? inline;
-  const breakDay =
-    pickText(breakRecord ?? {}, ['trading_day', 'day', 'statement_day']) || text(found.breaksDay) || reconDay;
-  const breakProblem =
-    breakRecord?.unread && breaks === undefined
-      ? `Not known: the reconciliation breaks for ${text(breakRecord.unread)} could not be read.`
-      : breaks === undefined
-        ? 'Not known: the latest reconciliation breaks could not be read.'
-        : breakRecord && breakRows
-          ? dayProblem(breakDay, now, 'latest reconciliation breaks record')
-          : undefined;
+  const standalone = rowsOf(breakRecord && !breakRecord.unread ? breakRecord : undefined, ['breaks', 'rows', 'items']);
+  const breakDay = pickText(breakRecord ?? {}, ['trading_day', 'day', 'statement_day']) || text(found.breaksDay);
+  let breaks: Json[] | undefined;
+  let breakProblem: string | undefined;
+  if (!reconProblem) {
+    if (inlineRaw !== undefined) {
+      if (inline === undefined) breakProblem = 'Not known: the latest reconciliation has a malformed breaks row.';
+      else breaks = inline;
+    } else if (standalone === undefined) {
+      breakProblem = 'Not known: the latest reconciliation breaks could not be read.';
+    } else if (breakDay !== reconDay) {
+      breakProblem = `Not known: the reconciliation breaks are for ${breakDay || 'an unknown day'}, not ${reconDay}.`;
+    } else if (!standalone.every(validBreak)) {
+      breakProblem = 'Not known: the latest reconciliation breaks record has a malformed breaks row.';
+    } else {
+      breaks = standalone;
+    }
+  }
   if (breakProblem) problems.push(breakProblem);
   const result = reconProblem
     ? reconProblem
@@ -430,22 +444,13 @@ function latestTradingDay(found: Read, now: Date): { html: string; problems: str
         : `The books match the broker on ${reconDay}.`;
   const breakTable = table(
     ['What did not match', 'Side', 'By how much'],
-    (breakProblem ? [] : (breaks ?? [])).map((row) => {
-      const symbol = pickText(row, ['symbol', 'ticker']);
-      const field = pickText(row, ['field', 'kind', 'what']);
-      const side = pickText(row, ['side', 'source', 'book']);
-      const by = pickNum(row, ['difference', 'delta', 'diff', 'amount', 'amount_usd', 'by', 'shares', 'quantity']);
+    (breaks ?? []).map((row) => {
+      const by = breakBy(row);
       return {
-        cells: [
-          symbol && field && symbol !== field
-            ? `${symbol} ${field}`
-            : field || symbol || pickText(row, ['note']) || '–',
-          side || '–',
-          by === undefined ? pickText(row, ['difference', 'delta', 'amount', 'by', 'note']) || '–' : amount(by),
-        ],
+        cells: [breakWhat(row), breakSide(row), by === undefined ? pickText(row, BREAK_TEXT_FIELDS) : amount(by)],
       };
     }),
-    breakProblem ?? 'No breaks in the latest reconciliation.',
+    reconProblem ?? breakProblem ?? 'No breaks in the latest reconciliation.',
   );
   return {
     html: [
