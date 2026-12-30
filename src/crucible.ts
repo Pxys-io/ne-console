@@ -21,17 +21,33 @@ export const KEYS = {
 const SLOTS: Record<string, string> = { r: 'Research', m: 'Model', s: 'Sizing', u: 'Universe' };
 /** A trading record older than this is out of date: a long weekend is four days. */
 const TRADING_MAX_MS = 5 * 86_400_000;
+/** The latest trading day table is out of date when its newest key is older than this many calendar days. */
+const LATEST_DAY_MAX_DAYS = 4;
 /** How many days of checks against the broker the page shows. */
 const RECONCILIATIONS = 20;
 
 export type Read = {
   perf?: Json;
   orders?: Json;
+  ordersDay?: string;
+  ordersSkipped?: number;
   book?: Json;
   reconciliations: Json[];
   champions: Json[];
   problems: string[];
 };
+
+/** The ISO 8601 calendar day in a dated record key under `prefix`, or undefined when it is not a real date. Date.UTC fits this one fixed format without a date package. */
+function datedDay(key: string, prefix: string): string | undefined {
+  const name = key.startsWith(prefix) ? key.slice(prefix.length) : key;
+  const found = /^(\d{4})-(\d{2})-(\d{2})\.json$/.exec(name);
+  if (!found) return undefined;
+  const [year, month, date] = [Number(found[1]), Number(found[2]), Number(found[3])];
+  const at = new Date(Date.UTC(year, month - 1, date));
+  return at.getUTCFullYear() === year && at.getUTCMonth() === month - 1 && at.getUTCDate() === date
+    ? `${found[1]}-${found[2]}-${found[3]}`
+    : undefined;
+}
 
 /**
  * The newest `count` day records under `prefix`, oldest first. A record that can't be read keeps its place, as
@@ -39,13 +55,13 @@ export type Read = {
  */
 async function newest(s3: S3, prefix: string, count: number): Promise<Json[]> {
   const keys = (await s3.list(prefix))
-    .map((item) => item.key)
-    .filter((key) => /\d{4}-\d{2}-\d{2}\.json$/.test(key))
-    .sort()
+    .map((item) => ({ key: item.key, day: datedDay(item.key, prefix) }))
+    .filter((one): one is { key: string; day: string } => one.day !== undefined)
+    .sort((a, b) => a.day.localeCompare(b.day))
     .slice(-count);
-  const read = await Promise.allSettled(keys.map((key) => s3.get(key)));
+  const read = await Promise.allSettled(keys.map((one) => s3.get(one.key)));
   return read.map((one, at) => {
-    const day = keys[at]?.match(/(\d{4}-\d{2}-\d{2})\.json$/)?.[1] ?? '';
+    const day = keys[at]?.day ?? '';
     try {
       if (one.status !== 'fulfilled') throw new Error('unread');
       return object(JSON.parse(one.value));
@@ -55,38 +71,65 @@ async function newest(s3: S3, prefix: string, count: number): Promise<Json[]> {
   });
 }
 
+/** The newest dated record under `prefix`, with the day from its key and how many keys were not a real date. */
+async function newestDay(
+  s3: S3,
+  prefix: string,
+): Promise<{ day?: string; record?: Json; skipped: number; unread: boolean }> {
+  const listed = await s3.list(prefix);
+  const dated = listed
+    .map((item) => ({ key: item.key, day: datedDay(item.key, prefix) }))
+    .filter((one): one is { key: string; day: string } => one.day !== undefined)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const skipped = listed.length - dated.length;
+  const newest = dated.at(-1);
+  if (newest === undefined) return { skipped, unread: false };
+  try {
+    return { day: newest.day, record: object(JSON.parse(await s3.get(newest.key))), skipped, unread: false };
+  } catch {
+    return { day: newest.day, skipped, unread: true };
+  }
+}
+
 /** Read every record the page shows. `research` holds the performance record, `trading` the trader's. */
 export async function read(research: S3 | undefined, trading: S3 | undefined): Promise<Read> {
   const found: Read = { reconciliations: [], champions: [], problems: [] };
-  if (research === undefined || trading === undefined) {
-    found.problems.push('The page has no trading record store configured.');
-    return found;
-  }
+  if (research === undefined) found.problems.push('The page has no research record store configured.');
+  if (trading === undefined) found.problems.push('The page has no trading record store configured.');
   const [perf, orders, books, reconciliations, champions] = await Promise.allSettled([
-    research.get(KEYS.perf).then((text) => object(JSON.parse(text))),
-    newest(trading, KEYS.orders, 1),
-    newest(trading, KEYS.books, 1),
-    newest(trading, KEYS.reconciliations, RECONCILIATIONS),
-    Promise.all(
-      Object.keys(SLOTS).map((slot) =>
-        trading
-          .get(`${KEYS.champions}${slot}/current.json`)
-          .then((text) => ({ slot, ...object(JSON.parse(text)) }))
-          .catch(() => ({ slot })),
-      ),
-    ),
+    research === undefined
+      ? Promise.reject(new Error('unread'))
+      : research.get(KEYS.perf).then((text) => object(JSON.parse(text))),
+    trading === undefined ? Promise.reject(new Error('unread')) : newestDay(trading, KEYS.orders),
+    trading === undefined ? Promise.reject(new Error('unread')) : newest(trading, KEYS.books, 1),
+    trading === undefined
+      ? Promise.reject(new Error('unread'))
+      : newest(trading, KEYS.reconciliations, RECONCILIATIONS),
+    trading === undefined
+      ? Promise.reject(new Error('unread'))
+      : Promise.all(
+          Object.keys(SLOTS).map((slot) =>
+            trading
+              .get(`${KEYS.champions}${slot}/current.json`)
+              .then((text) => ({ slot, ...object(JSON.parse(text)) }))
+              .catch(() => ({ slot })),
+          ),
+        ),
   ]);
   if (perf.status === 'fulfilled') found.perf = perf.value;
-  else found.problems.push('The performance record could not be read.');
+  else if (research !== undefined) found.problems.push('The performance record could not be read.');
   const usable = (one: Json | undefined): Json | undefined => (one && !one.unread ? one : undefined);
-  const session = usable(orders.status === 'fulfilled' ? orders.value.at(-1) : undefined);
+  const latest = orders.status === 'fulfilled' ? orders.value : undefined;
+  if (latest?.day !== undefined) found.ordersDay = latest.day;
+  if (latest !== undefined) found.ordersSkipped = latest.skipped;
+  const session = latest && !latest.unread ? latest.record : undefined;
   if (session) found.orders = session;
-  else found.problems.push('The latest session record could not be read.');
+  else if (trading !== undefined) found.problems.push('The latest session record could not be read.');
   const book = usable(books.status === 'fulfilled' ? books.value.at(-1) : undefined);
   if (book) found.book = book;
-  else found.problems.push('The latest order book could not be read.');
+  else if (trading !== undefined) found.problems.push('The latest order book could not be read.');
   if (reconciliations.status === 'fulfilled') found.reconciliations = reconciliations.value;
-  else found.problems.push('The checks against the broker could not be read.');
+  else if (trading !== undefined) found.problems.push('The checks against the broker could not be read.');
   if (found.reconciliations.at(-1)?.unread)
     found.problems.push(
       `The check against the broker for ${text(found.reconciliations.at(-1)?.unread)} could not be read.`,
@@ -132,6 +175,14 @@ const oldDay = (value: unknown, now: Date): boolean => {
   const at = Date.parse(`${text(value)}T21:00:00Z`);
   return Number.isNaN(at) || now.getTime() - at > TRADING_MAX_MS;
 };
+
+/** Whole calendar days from a key's date to `now`'s UTC date; negative when the key is ahead. */
+function calendarDaysBehind(day: string, now: Date): number {
+  const [year, month, date] = day.split('-').map(Number);
+  const then = Date.UTC(year ?? 0, (month ?? 1) - 1, date ?? 1);
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((today - then) / 86_400_000);
+}
 
 export function problemsAt(found: Read, now: Date): string[] {
   const day = (value: unknown, what: string): string | undefined =>
@@ -250,10 +301,7 @@ export function todayBook(found: Read, now: Date): Omit<Tile, 'label'> {
 export function page(found: Read, components: string, now: Date, nameLimitPct?: number): string {
   // An old performance record is not used: its returns read as not known.
   const perf = found.perf && !stale(found.perf, now, TRADING_MAX_MS, 'performance record') ? found.perf : undefined;
-  const { sessionRecord, bookRecord, session, day, sent, filled, latest, checked, clean, trouble, tone } = lastDay(
-    found,
-    now,
-  );
+  const { bookRecord, session, day, sent, filled, latest, checked, clean, trouble, tone } = lastDay(found, now);
   const inception = object(window(perf, 'inception').cells);
   const mine = num(object(inception.absolute).return_pct);
   const spy = num(object(inception.vs_spy).benchmark_pct);
@@ -362,22 +410,6 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
     }),
     perf ? 'No windows in the performance record.' : 'Not known: the performance record is missing or old.',
   );
-  const orders = (Array.isArray(sessionRecord?.orders) ? (sessionRecord.orders as unknown[]) : []).map(object);
-  const sessionTable = table(
-    ['Symbol', 'Side', 'Shares', 'Filled', 'Fill price', 'Cost (bps)'],
-    orders.map((order) => ({
-      cells: [
-        text(order.symbol),
-        text(order.side),
-        String(num(order.quantity) ?? ''),
-        String(num(order.filled_quantity) ?? ''),
-        num(order.fill_price)?.toFixed(2) ?? '',
-        num(order.shortfall_bps)?.toFixed(0) ?? '',
-      ],
-      tone: (num(order.filled_quantity) ?? 0) === (num(order.quantity) ?? -1) ? 'good' : 'bad',
-    })),
-    sessionRecord ? 'No orders in the latest session.' : 'Not known: the latest session record is missing or old.',
-  );
   const holdings = table(
     ['Name', 'Sector', 'Target weight', 'Change', 'Action'],
     held.slice(0, 15).map((row) => ({
@@ -429,18 +461,63 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
     }),
     'No model records.',
   );
+  const keyDay = found.ordersDay;
+  const skipped = found.ordersSkipped ?? 0;
+  const orderList = Array.isArray(found.orders?.orders) ? (found.orders.orders as unknown[]).map(object) : undefined;
+  const staleOrders =
+    keyDay !== undefined && calendarDaysBehind(keyDay, now) > LATEST_DAY_MAX_DAYS
+      ? `The latest trading day table is out of date: its newest record is for ${keyDay}, more than ${LATEST_DAY_MAX_DAYS} calendar days ago.`
+      : undefined;
+  const latestDayTable = table(
+    [
+      'Trading day',
+      'Symbol',
+      'Side',
+      'Shares',
+      'Decision price',
+      'Fill price',
+      'Filled shares',
+      'Shortfall vs decision price (bps)',
+    ],
+    (orderList ?? []).map((order) => ({
+      cells: [
+        keyDay !== undefined && text(order.trading_day) === keyDay ? keyDay : 'unknown',
+        text(order.symbol),
+        text(order.side),
+        String(num(order.quantity) ?? '–'),
+        num(order.decision_price)?.toFixed(2) ?? '–',
+        num(order.fill_price)?.toFixed(2) ?? '–',
+        String(num(order.filled_quantity) ?? '–'),
+        num(order.shortfall_bps)?.toFixed(0) ?? '–',
+      ],
+      tone: (num(order.filled_quantity) ?? 0) === (num(order.quantity) ?? -1) ? 'good' : 'bad',
+    })),
+    keyDay === undefined || found.orders === undefined
+      ? 'Not known: the latest trading day record is missing or could not be read.'
+      : orderList === undefined
+        ? 'Not known: the latest trading day record has no orders list.'
+        : `No orders were sent for ${keyDay}.`,
+  );
+  const latestDay = [
+    heading('The latest trading day'),
+    staleOrders ? `<p class="problem">${html(staleOrders)}</p>` : '',
+    skipped > 0
+      ? `<p class="note">Skipped ${skipped} key${skipped === 1 ? '' : 's'} that ${skipped === 1 ? 'is' : 'are'} not a real calendar date.</p>`
+      : '',
+    `<h3>${html(`Orders sent for ${keyDay ?? 'an unknown day'}`)}</h3>`,
+    latestDayTable,
+  ].join('');
   const problems = trouble.map((problem) => `<p class="problem">${html(problem)}</p>`).join('');
   return [
     problems,
     top(`${said.join('; ')}.`, tone, numbers),
     '<p class="note">Crucible, the trading system: whether the last trading day ran and its records match the broker, returns against the benchmarks, the models in use, holdings and orders. Red means trading needs a look today.</p>',
+    latestDay,
     `<div class="charts">${charts}</div>`,
     heading('Models in use, one per slot'),
     models,
     heading('Returns by window'),
     returns,
-    heading(`Last session: orders sent and filled (${day || 'unknown day'})`),
-    sessionTable,
     heading(`Target holdings, largest first (for ${tradedOn(bookRecord) || 'an unknown day'})`),
     holdings,
     heading('Checks against the broker, newest first'),
