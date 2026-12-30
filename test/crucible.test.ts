@@ -154,12 +154,14 @@ test('a holding row with a missing symbol or mismatched date shows what is missi
         { symbol: 'MISSING', shares: 1 },
         { trading_day: '2026-12-22', symbol: 'DIFFERS', shares: 2 },
         { trading_day: '2026-12-23', shares: 3 },
+        { date: '2026-12-23', symbol: 'DATED', shares: 4 },
       ],
     }),
   });
   assert.match(html, /<td[^>]*>unknown<\/td><td>MISSING<\/td><td>1<\/td>/);
   assert.match(html, /<td[^>]*>unknown<\/td><td>DIFFERS<\/td><td>2<\/td>/);
   assert.match(html, /<td[^>]*>2026-12-23<\/td><td>unknown<\/td><td>3<\/td>/);
+  assert.match(html, /<td[^>]*>2026-12-23<\/td><td>DATED<\/td><td>4<\/td>/);
   assert.match(html, /<h3>What the broker reports holding for 2026-12-23<\/h3>/);
 });
 

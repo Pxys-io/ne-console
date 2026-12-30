@@ -591,7 +591,9 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
     ['Trading day', 'Symbol', 'Shares'],
     (positionList ?? []).map((row) => ({
       cells: [
-        statementDayMatches && text(row.trading_day) === statementDay ? statementDay : 'unknown',
+        statementDayMatches && (text(row.trading_day) || text(row.date) || text(row.as_of)) === statementDay
+          ? statementDay
+          : 'unknown',
         text(row.symbol) || text(row.ticker) || 'unknown',
         String(sharesOf(row) ?? '–'),
       ],
