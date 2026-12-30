@@ -35,8 +35,11 @@ test('closed months show the newest first and only the three largest lines, with
     }),
   );
   const out = page(found, now);
-  assert.ok(out.includes('&#60;script&#62; $10'));
-  assert.ok(text(out).includes('| 2026-11 | $181 | <script> $10 |\n| 2026-10 | $210 | EC2 $90, S3 $20, Tax $14 |'));
+  assert.match(out, /&#60;script&#62; \$10/);
+  assert.match(
+    text(out),
+    /\| 2026-11 \| \$181 \| <script> \$10 \|\n\| 2026-10 \| \$210 \| EC2 \$90, S3 \$20, Tax \$14 \|/,
+  );
 });
 
 test('an unreadable closed month or string total stays unknown and contributes no figures', async () => {
