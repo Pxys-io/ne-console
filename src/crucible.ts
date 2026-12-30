@@ -600,7 +600,9 @@ export function page(found: Read, components: string, now: Date, nameLimitPct?: 
       ? 'Not known: the broker statement is missing or could not be read.'
       : positionList === undefined
         ? 'Not known: the broker statement has no positions list.'
-        : `The broker reports no positions held for ${statementDay}.`,
+        : statementDayMatches
+          ? `The broker reports no positions held for ${statementDay}.`
+          : 'The broker reports no positions, but the statement date is unknown.',
   );
   const cash = cashOf(statementRecord);
   const reconDay = found.reconciliationDay;
