@@ -2,7 +2,7 @@
  * Costs: will the month end inside its budget, which lines are over, how much of each subscription's week is used,
  * and how many paid GitHub Actions minutes today will take. Reads the cost ledger's table and the Actions meter's records.
  */
-import { plain, type Signal, type Tile, type Tone, table, top, usd, verdict, worst } from './blocks.ts';
+import { plain, type Signal, type Tile, type Tone, table, top, usd, worst } from './blocks.ts';
 import { line } from './chart.ts';
 import { html } from './page.ts';
 import { fresh, instant, type Json, json, list, missing, num, object, text } from './record.ts';
@@ -92,7 +92,18 @@ function credits(live: Json[], shadow: Json, now: Date): string {
 }
 
 export function page(found: Read, now: Date): string {
-  if (found.problem) return verdict(found.problem, 'unknown');
+  const health = found.health ?? {};
+  const bill = billProblem(health, now);
+  const matches = health.reconciliation === 'pass';
+  const billTile: Tile = {
+    label: 'Matches the AWS bill',
+    value: bill ? 'unknown' : matches ? 'yes' : 'no',
+    note:
+      bill ??
+      `ledger ${usd(num(health.aws_ledger_usd))}, AWS ${usd(num(health.aws_reference_usd))}, gap ${usd(num(health.aws_gap_usd))}`,
+    tone: bill ? 'plain' : matches ? 'good' : 'bad',
+  };
+  if (found.problem) return top(found.problem, 'unknown', [billTile]);
   // An old ledger or minutes record is not used at all: its numbers read as not known, with the reason shown.
   const ledger = fresh(found.ledger, now, LEDGER_MAX_MS, 'cost ledger', { rows: 'list' });
   const minutesRead = fresh(found.minutes, now, MINUTES_MAX_MS, 'GitHub Actions minutes record', {
@@ -176,9 +187,6 @@ export function page(found: Read, now: Date): string {
     const points = Object.entries(object(row.used_pct)).filter(([, value]) => typeof value === 'number');
     return { label: text(row.label) || text(row.model), used: num(points.at(-1)?.[1]), resets: text(row.week_resets) };
   });
-  const health = found.health ?? {};
-  const bill = billProblem(health, now);
-  const matches = health.reconciliation === 'pass';
   const numbers: Tile[] = [
     {
       label: 'Spent this month',
@@ -198,14 +206,7 @@ export function page(found: Read, now: Date): string {
       note: ledger.problem ? 'the ledger is not current' : `${staleLines.length} on stale data`,
       tone: ledger.problem ? 'unknown' : over.length ? 'bad' : 'good',
     },
-    {
-      label: 'Matches the AWS bill',
-      value: bill ? 'unknown' : matches ? 'yes' : 'no',
-      note:
-        bill ??
-        `ledger ${usd(num(health.aws_ledger_usd))}, AWS ${usd(num(health.aws_reference_usd))}, gap ${usd(num(health.aws_gap_usd))}`,
-      tone: bill ? 'plain' : matches ? 'good' : 'bad',
-    },
+    billTile,
     {
       label: 'Paid GitHub Actions minutes today, whole organisation',
       value: soFar,
@@ -257,7 +258,7 @@ export function page(found: Read, now: Date): string {
     top(said, tone, numbers, {
       problems: [ledger.problem, minutesProblem, minutesCheck.problem ?? checkSilent, ...capped],
       signals: [
-        ['AWS bill check', bill ? 'unknown' : 'plain'],
+        [billTile.label, bill ? 'unknown' : 'plain'],
         ...staleLines.map((row): Signal => [`${text(row.service) || text(row.line_id)} (stale data)`, 'unknown']),
         ...unbudgeted.map(
           (row): Signal => [`${text(row.service) || text(row.line_id)} (spends with no budget)`, 'unknown'],

@@ -87,11 +87,8 @@
       "page": "costs",
       "label": "Matches the AWS bill",
       "unit": "text",
-      "check": "script",
-      "sources": {
-        "health": "ops/checks/cost_ledger/health.json"
-      },
-      "sql": "select case json_extract(j,'$.reconciliation') when 'pass' then 'yes' when 'fail' then 'no' end from health_doc"
+      "check": "judged",
+      "why": "the cost ledger's health record, used only when complete and current against the page's clock"
     },
     {
       "page": "costs",
