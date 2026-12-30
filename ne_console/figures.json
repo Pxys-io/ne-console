@@ -542,6 +542,13 @@
     },
     {
       "page": "work",
+      "label": "Gen's leads running",
+      "unit": "count",
+      "check": "judged",
+      "why": "tracks whose newest Gen lead run by taken is waiting or working"
+    },
+    {
+      "page": "work",
       "label": "Landed, last 24 hours",
       "unit": "count",
       "check": "judged",

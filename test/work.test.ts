@@ -217,3 +217,138 @@ for (const waits of ['proofreading', 'proof:', 'proof:pending']) {
     );
   });
 }
+
+const lead = { table: 'lead_run', track: 'sample/plans#9', taken: at, step: 'working' };
+const leadsPage = (rows: object[], items: object[] = []) =>
+  page({ gen: { generated_utc: at, rows }, ledger: { generated_utc: at, rows: items }, shipru: {} }, now).split(
+    '<h2>Board',
+  )[0] ?? '';
+
+test('only the newest run counts, with open issues in ledger order even when a runner holds one', () => {
+  const item = {
+    table: 'item',
+    track: 'plans#9',
+    state: 'waiting',
+    moved_at: '2026-12-24T20:00:00Z',
+    waits_for: 'proof',
+  };
+  const shown = leadsPage(
+    [
+      {
+        ...lead,
+        item: 'sample/app#1',
+        run: 3,
+        runs: 20,
+        model: '<sample>',
+        planned: ['sample/app#1', 'sample/app#2'],
+        needs_person: [{ item: 'sample/app#3', question: 'Ready & checked?' }],
+      },
+      { ...lead, step: 'stopped', taken: '2026-12-26T19:00:00Z', reason: 'old reason' },
+    ],
+    [
+      { table: 'track', track: item.track, title: 'First <plan>' },
+      ...[7, 6, 5, 4, 3, 2, 1].map((order) => ({
+        ...item,
+        order,
+        item: `app#${order}`,
+        title: `Task ${order}`,
+        url: `https://example.org/${order}`,
+      })),
+      ...['done', 'dropped'].map((state) => ({ ...item, state, title: 'closed' })),
+      { ...item, track: 'plans#8', title: 'elsewhere' },
+    ],
+  );
+  assert.match(shown, /<b>1<\/b><span>Gen&#39;s leads running/);
+  assert.match(shown, /href="https:\/\/github.com\/sample\/plans\/issues\/9"[^>]*>First &#60;plan&#62;<\/a>/);
+  assert.match(shown, /running, run 3 of 20, model &#60;sample&#62;.*11:55 AM PT.*sample\/app#1.*sample\/app#2/);
+  assert.match(shown, /href="https:\/\/example.org\/1"[^>]*>Task 1<\/a> · waiting, 2 days, for proof/);
+  assert.deepEqual(shown.match(/Task \d|2 more/g), [
+    'Task 1',
+    'Task 2',
+    'Task 3',
+    'Task 4',
+    'Task 5',
+    '2 more',
+    'Task 6',
+    'Task 7',
+  ]);
+  assert.match(shown, /Waits for Brian.*sample\/app#3.*Ready &#38; checked\?/);
+  assert.doesNotMatch(shown, /old reason|closed|elsewhere/);
+});
+
+test('review waits only with runs left and a queued lead counts as running', () => {
+  const review = { ...lead, step: 'review', runs: 20, needs_person: [] };
+  const shown = leadsPage([
+    { ...review, track: 'sample/a#1', run: 20 },
+    { ...review, track: 'sample/b#1', run: 5 },
+    { ...review, track: 'sample/c#1', step: 'stopped', reason: 'out of time' },
+    { ...lead, step: 'waiting', model: null },
+    { ...review, track: 'sample/d#1', run: null },
+  ]);
+  assert.match(shown, /<b>1<\/b><span>Gen&#39;s leads running/);
+  assert.match(shown, /running, run not known, model not known.*Planned: not known.*Waits for Brian.*not known/);
+  assert.match(
+    shown,
+    /waiting, run 5 of 20.*used its runs, run 20 of 20.*stopped \(out of time\).*ended, not known whether more runs follow/,
+  );
+  assert.equal(shown.match(/Waits for Brian/g)?.length, 1);
+});
+
+test('old lead rows still show issues without unsafe links or a guessed age', () => {
+  const shown = leadsPage(
+    [lead],
+    ['https://user@example.org/', 'javascript:bad'].map((url, order) => ({
+      table: 'item',
+      track: 'plans#9',
+      title: 'Check <it>',
+      state: 'in progress',
+      order,
+      url,
+    })),
+  );
+  assert.match(shown, /Check &#60;it&#62; · in progress, time not known/);
+  assert.doesNotMatch(shown, /user@|javascript:/);
+});
+
+test('a missing or stale lead record cannot show zero or hide the board, and missing issues leave the lead visible', () => {
+  const ledger = { generated_utc: at, rows: [{ table: 'item', item: 'app#1', title: 'Board item', state: 'waiting' }] };
+  for (const gen of [{}, { generated_utc: '2026-12-26T18:59:00Z', rows: [lead] }]) {
+    const shown = page({ gen, ledger, shipru: {} }, now);
+    assert.match(shown, /<b>not known<\/b><span>Gen&#39;s leads running/);
+    assert.match(
+      shown,
+      /Gen&#39;s leads are not known\. The Gen lead record (could not be read|is out of date).*<h2>Board.*Board item/,
+    );
+  }
+  const shown = page({ gen: { generated_utc: at, rows: [lead] }, ledger: {}, shipru: {} }, now);
+  assert.match(shown, /plans#9.*running, run not known.*issues not known/);
+});
+
+test('an unreadable run cannot leave an earlier running lead counted as current', () => {
+  for (const bad of [
+    {},
+    { ...lead, taken: 'invalid' },
+    { ...lead, taken: '2026-12-27T00:00:00Z' },
+    { ...lead, taken: '2026-12-26T19:57:00Z', step: 'invalid' },
+  ]) {
+    const shown = leadsPage([lead, bad]);
+    assert.match(shown, /<b>not known<\/b><span>Gen&#39;s leads running/);
+    assert.match(shown, /Gen&#39;s leads are not known/);
+    assert.doesNotMatch(shown, /invalid/);
+  }
+});
+
+test('a partial ledger cannot make a lead look out of issues', () => {
+  const item = { table: 'item', state: 'waiting', order: 1 };
+  for (const row of [{}, { ...item, title: 'Missing track' }, { ...item, track: 'plans#9' }]) {
+    const shown = leadsPage([lead], [row]);
+    assert.match(shown, /running, run not known.*issues not known/);
+    assert.doesNotMatch(shown, /No open issues/);
+  }
+});
+
+test('a run cannot supply its own internal Work link', () => {
+  const row = { ...lead, fire: 'run', step: 'review', pull: 'work?rejected' };
+  const shown = page({ gen: { generated_utc: at, rows: [row] }, ledger: {}, shipru: {} }, now);
+  assert.doesNotMatch(shown, /rejected/);
+});
