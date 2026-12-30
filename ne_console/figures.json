@@ -594,6 +594,26 @@
       "unit": "count",
       "check": "judged",
       "why": "counts the entries of the plan in force, chosen by the console's validated cycle rule, whose track is not an open track marked focus"
+    },
+    {
+      "page": "sprints",
+      "label": "Sprints recorded",
+      "unit": "count",
+      "check": "script",
+      "sources": {
+        "sprints": "ops/checks/issue-ledger/sprints.json"
+      },
+      "sql": "select count(*) from sprints"
+    },
+    {
+      "page": "sprints",
+      "label": "Finished last sprint",
+      "unit": "pct",
+      "check": "script",
+      "sources": {
+        "sprints": "ops/checks/issue-ledger/sprints.json"
+      },
+      "sql": "select round(100.0 * json_extract(j,'$.counts.finished') / (json_extract(j,'$.counts.planned') + json_extract(j,'$.counts.added'))) from sprints where json_extract(j,'$.closed_at') is not null order by julianday(json_extract(j,'$.starts')) desc limit 1"
     }
   ]
 }

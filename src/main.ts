@@ -24,6 +24,7 @@ import { json, record } from './record.ts';
 import { page as router, read as routes } from './router.ts';
 import { bucket, type S3 } from './s3.ts';
 import { SHARE, shareDays, page as shipru } from './shipru.ts';
+import { SPRINTS, page as sprints } from './sprints.ts';
 import { text, tiles } from './text.ts';
 import { meters } from './usage.ts';
 import { read as snapshot, page as wiki } from './wiki.ts';
@@ -99,6 +100,11 @@ export const OWN: Record<string, (records: Records, at: Date, log: Log, query: U
     const found = await recent(records, 'priorities', at, () => goals(records.s3));
     log('priorities', { read: found.problem === undefined });
     return priorities(found, at);
+  },
+  sprints: async (records, at, log) => {
+    const found = await recent(records, 'sprints', at, () => json(records.s3, SPRINTS));
+    log('sprints', { read: Object.keys(found).length > 0 });
+    return sprints(found, at);
   },
   plan: async (records, at, log) => {
     const found = await recent(records, 'plan', at, () => tracks(records.s3));
