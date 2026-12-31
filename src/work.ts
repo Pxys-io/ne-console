@@ -31,7 +31,8 @@ const DAY_MS = 86_400_000;
 /** Stopped work stays on the board this long: it needs a decision or a new start. */
 const STOPPED_MS = 7 * DAY_MS;
 /** The records the board reads: the ledger, Shipru and Gen. */
-const SOURCES = 3;
+/** The records that make cards: the ledger and Shipru. Gen's lead record colours them and makes none. */
+const SOURCES = 2;
 /** To do shows its count and only the next few. */
 const NEXT = 3;
 const NEWEST = 10;
@@ -49,7 +50,7 @@ const COLUMN: Record<Step, string> = {
   landed: 'Landed, last 24 hours',
   stopped: 'Stopped, last 7 days',
 };
-export const WHO = ['Gen', 'Shipru', 'Direct'] as const;
+export const WHO = ['Shipru', 'Direct'] as const;
 export type Who = (typeof WHO)[number];
 type Timed = 'working' | 'review';
 type Limit = { amber: number; red: number; n: number };
@@ -136,15 +137,25 @@ const ENDED: Step[] = ['proof', 'landed', 'stopped'];
 
 const namedItem = (row: Json): boolean => Boolean(text(row.title) || text(row.item));
 
-function ledger(found: Json, now: Date): Source & { titles: Map<string, Track>; trackOf: Map<string, string> } {
+function ledger(
+  found: Json,
+  now: Date,
+): Source & { titles: Map<string, Track>; trackOf: Map<string, string>; labels: Map<string, string> } {
   const read = fresh(found, now, MAX_MS.ledger, "issue ledger's plan", { rows: 'list' });
-  if (read.problem) return { work: [], titles: new Map(), trackOf: new Map(), problem: read.problem };
+  if (read.problem)
+    return { work: [], titles: new Map(), trackOf: new Map(), labels: new Map(), problem: read.problem };
   const rows = list(read.value.rows);
   const items = rows.filter((row) => row.table === 'item');
   return {
     written: instant(read.value.generated_utc),
     trackOf: new Map(
       items.filter((row) => text(row.item)).map((row) => [issue(text(row.item)).key, issue(text(row.track)).key]),
+    ),
+    // A runner's record names only the issue; the ledger knows its title.
+    labels: new Map(
+      items
+        .filter((row) => text(row.item) && text(row.title))
+        .map((row) => [issue(text(row.item)).key, text(row.title)]),
     ),
     titles: new Map(
       rows
@@ -233,38 +244,11 @@ function shipru(found: Json, now: Date): Source {
   return { work: rows, samples, written };
 }
 
+/** A lead's runs are not issues, so they make no cards; the rows feed the lead boxes. */
 function gen(found: Json, now: Date): Source & { rows: Json[] } {
   const read = fresh(found, now, MAX_MS.runner, 'Gen lead record', { rows: 'list' });
   if (read.problem) return { work: [], rows: [], problem: read.problem };
-  const rows = list(read.value.rows);
-  return {
-    written: instant(read.value.generated_utc),
-    rows,
-    work: rows.flatMap((row): Work[] => {
-      const step = STEPS.find((one) => one !== 'proof' && one === text(row.step));
-      if (row.table !== 'lead_run' || !step) return [];
-      // The item is set once the run opens its pull request; until then the run is known by its fire.
-      const named = text(row.item) ? issue(text(row.item)) : { key: text(row.fire) || text(row.track), url: undefined };
-      if (!named.key) return [];
-      const ended = at(row.ended);
-      return [
-        work({
-          who: 'Gen',
-          holder: text(row.who),
-          key: named.key,
-          label: named.key,
-          url: named.url,
-          track: text(row.track),
-          step,
-          since: at(row.since) ?? ended,
-          taken: at(row.taken),
-          ended,
-          pull: pullRequest(row.pull),
-          note: text(row.reason),
-        }),
-      ];
-    }),
-  };
+  return { written: instant(read.value.generated_utc), rows: list(read.value.rows), work: [] };
 }
 
 /** The value below which `share` of the values fall. */
@@ -295,7 +279,7 @@ export function limits(samples: Record<Timed, number[]>): Limits {
 export function gather(found: Read, now: Date) {
   const generator = gen(found.gen, now);
   const runner = shipru(found.shipru, now);
-  const runners = [generator, runner];
+  const runners = [runner];
   const plan = ledger(found.ledger, now);
   // The ledger owns the track of a plan item; work outside the plan keeps its runner's track.
   const closed = new Map(plan.work.filter((one) => ENDED.includes(one.step)).map((one) => [one.key, one]));
@@ -316,6 +300,7 @@ export function gather(found: Read, now: Date) {
     const one = {
       ...row,
       track: plan.trackOf.get(row.key) ?? row.track,
+      label: plan.labels.get(row.key) ?? row.label,
     };
     const blocked = one.blocked ?? blockedOf.get(one.key);
     if (blocked !== undefined) one.blocked = blocked;
@@ -342,7 +327,9 @@ export function gather(found: Read, now: Date) {
     generator,
     runner,
     plan,
-    problems: [...runners, plan].map((source) => source.problem).filter((one): one is string => one !== undefined),
+    problems: [generator, ...runners, plan]
+      .map((source) => source.problem)
+      .filter((one): one is string => one !== undefined),
     samples: runner.samples ?? { working: [], review: [] },
   };
 }
@@ -357,8 +344,7 @@ const span = (ms: number): string => {
 };
 
 const GEN_ISSUE = /^[\w.-]+\/[\w.-]+#\d+$/;
-const UNCERTAIN = 'ended, not known whether more runs follow';
-
+/** A lead's state in plain words; undefined when its step is unknown, and `ended` when it has no run left. */
 function leadState(row: Json) {
   const run = num(row.run);
   const runs = num(row.runs);
@@ -370,17 +356,20 @@ function leadState(row: Json) {
     run > 0 &&
     run <= runs;
   const progress = known ? `run ${run} of ${runs}` : 'run not known';
-  switch (row.step) {
-    case 'waiting':
-    case 'working':
-      return { state: 'running', progress };
-    case 'stopped':
-      return { state: 'stopped', progress };
-    case 'review':
-      return { state: !known ? UNCERTAIN : run === runs ? 'used its runs' : 'waiting', progress };
-    default:
-      return { state: undefined, progress };
-  }
+  const asks = Array.isArray(row.needs_person) && row.needs_person.length > 0;
+  const step = text(row.step);
+  const running = step === 'working' || step === 'waiting';
+  // The step is checked first and a used-up lead has ended, so a question can neither hide an unknown step nor
+  // keep an ended lead on the board.
+  const base: Record<string, string | undefined> = {
+    working: 'working',
+    waiting: 'waiting',
+    stopped: 'stopped, needs you',
+    review: !known ? 'run done, next not known' : run === runs ? 'ended' : 'waiting for its next run',
+  };
+  const found = Object.hasOwn(base, step) ? base[step] : undefined;
+  const state = found && asks && found !== 'ended' && step !== 'stopped' ? 'needs you' : found;
+  return { state, progress, running };
 }
 
 function linked(label: string, url: string | undefined): string {
@@ -442,9 +431,11 @@ function genLeads(
   }
   const leads = [];
   for (const [track, { row, taken }] of latest) {
-    const { state, progress } = leadState(row);
+    const { state, progress, running } = leadState(row);
     if (!state) return unknown('A lead has an unknown step.');
-    leads.push({ track, row, taken, state, progress });
+    // A lead whose runs are used up has ended; a trial on a track the plan no longer lists is not a lead.
+    if (state === 'ended' || (!plan.problem && !plan.titles.has(track))) continue;
+    leads.push({ track, row, taken, state, progress, running });
   }
   const number = (key: string) => Number(key.split('#')[1]);
   leads.sort((a, b) => number(a.track) - number(b.track) || a.track.localeCompare(b.track));
@@ -459,7 +450,7 @@ function genLeads(
   const toggle = `<a role="switch" aria-checked="${only}" href="?${html(switchView.toString())}">Show only selected</a>`;
   const body = leads.map(({ track, row, taken, state, progress }, index) => {
     const name = plan.titles.get(track)?.title ?? track;
-    const reason = state === 'stopped' ? ` (${text(row.reason) || 'reason not known'})` : '';
+    const reason = row.step === 'stopped' ? ` (${text(row.reason) || 'reason not known'})` : '';
     const pair = PALETTE[index];
     const colour = pair && `--day:${pair[0]};--night:${pair[1]}`;
     const on = selected.has(track);
@@ -473,7 +464,7 @@ function genLeads(
     return `<a class="lead${colour ? ' tinted' : ''}"${colour ? ` style="${colour}"` : ''} role="switch" aria-checked="${on}" href="?${html(next.toString())}" title="${html(details)}">${html(name)}<small>${state}${colour ? '' : ' · no color'}</small></a>`;
   });
   return {
-    running: String(leads.filter((one) => one.state === 'running').length),
+    running: String(leads.filter((one) => one.running).length),
     selected,
     member: (key: string) => members.get(plan.trackOf.get(key) ?? ''),
     body: toggle + (body.length ? `<p class="leads">${body.join('')}</p>` : '<p>No leads.</p>'),
@@ -514,7 +505,8 @@ function card(one: Work, now: Date, limit: Limit | undefined, track?: string, co
     track,
     one.holder && one.holder !== one.who ? `${one.who}, ${one.holder}` : one.who,
     one.step === 'proof' ? `closed ${closure(one).slice(0, 10) || 'date not known'}, no proof yet` : since,
-    one.who !== 'Direct' && !one.pull && one.step !== 'proof' ? NO_PULL : undefined,
+    // Only review needs a pull request: writing comes before one, and landed work may be proved by a comment.
+    one.step === 'review' && one.who !== 'Direct' && !one.pull ? NO_PULL : undefined,
     slow,
     one.found ? 'found already done, nothing to change' : undefined,
     one.note,
@@ -614,7 +606,8 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
   const stuck = open.filter((one) => one.blocked !== undefined || late(one, now, rules[one.step]) === 'very slow');
   const timed = Object.keys(rules).length > 0;
   // With no record read, a zero would claim that nothing happened: every count is then not known.
-  const none = problems.length === SOURCES;
+  const missing = [plan, runner].filter((source) => source.problem !== undefined).length;
+  const none = missing === SOURCES;
   const count = (value: number): string => (none ? 'not known' : String(value));
   const age = ({ written }: Source): string => {
     if (written === undefined || written > now.getTime()) return 'not known';
@@ -644,7 +637,9 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
   const section = genLeads(generator, plan, now, view(who, selected));
   const unavailable = only && !section.selected;
   const visible = (row: BoardRow) => !only || section.selected?.has(row.track);
-  const shown = rows.filter(visible);
+  // A clicked lead's rows come first, so the colour shows where the eye starts.
+  const chosen = (row: BoardRow) => (section.selected?.has(row.track) ? 0 : 1);
+  const shown = rows.filter(visible).sort((a, b) => chosen(a) - chosen(b));
   const numbers: Tile[] = [
     { label: "Gen's leads running", value: section.running, note: 'across all tracks' },
     { label: 'Landed, last 24 hours', value: count(landed.length), note: who ?? 'every holder' },
@@ -662,7 +657,7 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
   ];
   const said = none
     ? 'Not known: no record of work could be read.'
-    : `${who ? `${who}: ` : ''}${open.length} pieces of work in progress or in review; ${landed.length} landed in the last 24 hours.${problems.length ? ` ${problems.length} of ${SOURCES} records could not be read, so these counts leave out their work.` : ''}`;
+    : `${who ? `${who}: ` : ''}${open.length} pieces of work in progress or in review; ${landed.length} landed in the last 24 hours.${missing ? ` ${missing} of ${SOURCES} records could not be read, so these counts leave out their work.` : ''}`;
   const measured = STEPS.flatMap((step) => {
     const rule = rules[step];
     return rule
@@ -696,7 +691,7 @@ export function page(found: Read, now: Date, who?: Who, query = new URLSearchPar
     heading('Board'),
     `<p class="as-of">Issue ledger written ${age(plan)}; Shipru ${age(runner)}; Gen's leads ${age(generator)}</p>`,
     `<p class="note">${html(colours)} Blocked work stays in its column and says why. To do shows the next ${NEXT} of each track. Proof is a merged pull request that closes the issue or a <code>${html('Proof: <link>')}</code> comment.</p>`,
-    `<p class="note">Show: ${choices.join(' · ')}. Shipru and Gen are the runners; work outside every track comes first under All. Direct is a plan item that no runner holds: a person or a session works it, or it waits. Tracks follow the priority order.</p>`,
+    `<p class="note">Show: ${choices.join(' · ')}. Shipru is the runner; a clicked lead's tracks come first, then work outside every track. Gen's leads color their tracks' issues and make no cards of their own. Direct is a plan item that no runner holds: a person or a session works it, or it waits. Tracks follow the priority order.</p>`,
     invalid ? '<p class="problem">Invalid lead selection.</p>' : '',
     unavailable
       ? '<p class="problem">Selected work is not known. <a href="?">Reset filters</a></p>'
