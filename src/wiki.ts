@@ -9,8 +9,8 @@ const MAX_AGE_HOURS = 3;
 const INDEX = 'index.md';
 const EXPERTS = 'experts/';
 
-type Page = { path: string; name: string; description: string; updated: string; body: string };
-type Read = { commit: string; made: number; pages: Map<string, Page> } | { problem: string };
+export type Page = { path: string; name: string; description: string; updated: string; body: string };
+export type Read = { commit: string; made: number; pages: Map<string, Page> } | { problem: string };
 
 export async function read(s3: S3 | undefined): Promise<Read> {
   const found = await json(s3, SNAPSHOT);
@@ -55,7 +55,18 @@ const links = (pages: Page[]): string =>
     ),
   );
 // HTML strips the first newline after <pre>; supply one so the body's own first newline survives.
-const body = (page: Page): string => `${heading(page.name)}<pre>\n${html(page.body).replace(/\r/g, '&#13;')}</pre>`;
+/** The page body as the wiki shows it: plain text with its line breaks kept. */
+export const pre = (body: string): string => `<pre>\n${html(body).replace(/\r/g, '&#13;')}</pre>`;
+
+const body = (page: Page): string => `${heading(page.name)}${pre(page.body)}`;
+
+/** Why a read snapshot can't be trusted at `now`, if it can't. */
+export const staleReason = (found: { made: number }, now: Date): string | undefined => {
+  const age = now.getTime() - found.made;
+  if (age < 0) return 'the snapshot time is in the future';
+  if (age > MAX_AGE_HOURS * 3_600_000) return `the snapshot is older than ${MAX_AGE_HOURS} hours`;
+  return undefined;
+};
 
 export function page(found: Read, now: Date, query: URLSearchParams): string {
   const askedPage = query.get('page');
@@ -68,14 +79,8 @@ export function page(found: Read, now: Date, query: URLSearchParams): string {
   if ('problem' in found) return verdict(found.problem, 'unknown');
 
   const made = new Date(found.made);
-  const age = now.getTime() - found.made;
-  const late =
-    age < 0
-      ? 'the snapshot time is in the future'
-      : age > MAX_AGE_HOURS * 3_600_000
-        ? `the snapshot is older than ${MAX_AGE_HOURS} hours`
-        : undefined;
-  const when = age < 0 ? 'in the future' : ago(made.toISOString(), now);
+  const late = staleReason(found, now);
+  const when = now.getTime() - found.made < 0 ? 'in the future' : ago(made.toISOString(), now);
   const top = verdict(
     `Snapshot of ${found.commit.slice(0, 7)} made ${clock(made)}, ${when}.${late ? ` Out of date: ${late}.` : ''}`,
     late ? 'unknown' : 'plain',

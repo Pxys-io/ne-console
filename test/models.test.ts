@@ -134,6 +134,69 @@ test('an old, undated or unusable record gives its reason and no table', () => {
   for (const out of [show(two, '2026-12-01T12:00:00Z'), show([total(18, 3)]), undated]) assert.doesNotMatch(out, /\|/);
 });
 
+test('a snapshot with the page shows its text with signs such as < escaped, and the date', () => {
+  const out = page({ rows: two, written: now.toISOString(), daily: {}, models: {} }, {}, now, {
+    commit: '123abcd4567890',
+    made: Date.parse('2026-12-20T11:00:00Z'),
+    pages: new Map([
+      [
+        'experts/neo/models.md',
+        {
+          path: 'experts/neo/models.md',
+          name: 'Models',
+          description: '',
+          updated: '2026-01-03',
+          body: 'Use <fast> when cheap.',
+        },
+      ],
+    ]),
+  });
+  assert.match(out, /<h2>What to use for what<\/h2>/);
+  assert.match(out, /Written by Neo, updated January 3/);
+  assert.match(out, /Use &#60;fast&#62; when cheap\./);
+});
+
+test('without the page, with an old snapshot and with a text from eleven days ago the three sentences above appear', () => {
+  const base = { rows: two, written: now.toISOString(), daily: {}, models: {} } as const;
+  const noPage = text(
+    page(base, {}, now, {
+      commit: '123abcd4567890',
+      made: Date.parse('2026-12-20T11:00:00Z'),
+      pages: new Map(),
+    }),
+  );
+  assert.match(noPage, /Neo hasn't written this yet\./);
+
+  const oldSnapshot = text(
+    page(base, {}, now, {
+      commit: '123abcd4567890',
+      made: Date.parse('2026-12-20T08:00:00Z'),
+      pages: new Map([
+        [
+          'experts/neo/models.md',
+          { path: 'experts/neo/models.md', name: 'Models', description: '', updated: '2026-12-20', body: 'x' },
+        ],
+      ]),
+    }),
+  );
+  assert.match(oldSnapshot, /not known/);
+  assert.match(oldSnapshot, /snapshot is older than 3 hours/);
+
+  const elevenDaysAgo = text(
+    page(base, {}, now, {
+      commit: '123abcd4567890',
+      made: Date.parse('2026-12-20T11:00:00Z'),
+      pages: new Map([
+        [
+          'experts/neo/models.md',
+          { path: 'experts/neo/models.md', name: 'Models', description: '', updated: '2026-12-09', body: 'Use it.' },
+        ],
+      ]),
+    }),
+  );
+  assert.match(elevenDaysAgo, /Written by Neo, updated December 9, may be out of date/);
+});
+
 const review = { table: 'review', whose: 'own', first: true, writer: 'a', reviewer: 'b', level: 2, refused: false };
 
 test('finished work and first reviews show without a usage table, and an old Shipru record says so instead', () => {
@@ -183,5 +246,44 @@ test('the text view shows the table from the stored record, and the reason when 
       server.close();
     }
     stored = 'not json';
+  }
+});
+
+test("/text/models has Neo's recommendation too", async () => {
+  const usage = JSON.stringify({ rows: two, generated_utc: new Date().toISOString() });
+  const wiki = JSON.stringify({
+    schema: 1,
+    commit: '123abcd4567890abcdef1234567890abcdef1234',
+    committed_at: '2026-12-24T18:00:00+00:00',
+    generated_at: new Date().toISOString(),
+    pages: [
+      { path: 'index.md', name: 'Welcome', description: '', updated: '2026-12-24', body: 'index' },
+      {
+        path: 'experts/neo/models.md',
+        name: 'Models',
+        description: '',
+        updated: '2026-01-03',
+        body: 'Use <fast> when cheap.',
+      },
+    ],
+  });
+  const s3 = {
+    list: async () => [],
+    get: async (key: string) => {
+      if (key === USAGE) return usage;
+      if (key === 'ops/checks/wiki/snapshot.json') return wiki;
+      return '{}';
+    },
+  };
+  const server = serve(() => {}, '', { s3, sources: {} });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/text/models`;
+    const out = await (await fetch(url)).text();
+    assert.match(out, /## What to use for what/);
+    assert.match(out, /Written by Neo, updated January 3/);
+    assert.match(out, /Use <fast> when cheap\./);
+  } finally {
+    server.close();
   }
 });

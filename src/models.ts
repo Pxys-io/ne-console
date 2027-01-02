@@ -13,6 +13,7 @@ import { DAILY_MAX_MS, fresh, instant, type Json, list, num, stale, text, time }
 import { reviewers } from './reviewers.ts';
 import { DAY, isDetail, isTotal, type Read } from './router.ts';
 import { SHIPRU_MAX_MS } from './shipru.ts';
+import { pre, staleReason, type Read as WikiRead } from './wiki.ts';
 import { writers } from './writers.ts';
 
 const DAYS_SHOWN = 7;
@@ -139,8 +140,42 @@ function usage(found: Read, old: string | undefined, now: Date): string {
   ].join('');
 }
 
+const NEO_PAGE = 'experts/neo/models.md';
+const MONTH_DAY = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+
+function parseDay(value: string): Date | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return undefined;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const at = new Date(Date.UTC(year, month - 1, day));
+  return at.getUTCFullYear() === year && at.getUTCMonth() === month - 1 && at.getUTCDate() === day ? at : undefined;
+}
+
+function neoByline(updated: string, now: Date): string {
+  const at = parseDay(updated);
+  if (!at) return 'Written by Neo, date not known';
+  const when = MONTH_DAY.format(at);
+  const old = now.getTime() - at.getTime() > 10 * 86_400_000;
+  return `Written by Neo, updated ${when}${old ? ', may be out of date' : ''}`;
+}
+
+function neo(wiki: WikiRead | undefined, now: Date): string {
+  const head = heading('What to use for what');
+  if (!wiki || 'problem' in wiki) {
+    const reason = !wiki
+      ? 'the snapshot could not be read'
+      : wiki.problem.replace(/^The wiki is not known:\s*/i, '').replace(/\.$/, '');
+    return `${head}<p class="note">not known: ${html(reason)}.</p>`;
+  }
+  const late = staleReason(wiki, now);
+  if (late) return `${head}<p class="note">not known: ${html(late)}.</p>`;
+  const page = wiki.pages.get(NEO_PAGE);
+  if (!page) return `${head}<p class="note">Neo hasn't written this yet.</p>`;
+  return `${head}<p class="note">${html(neoByline(page.updated, now))}</p>${pre(page.body)}`;
+}
+
 /** The two records are judged apart, so one that can't be used never hides the other. */
-export function page(found: Read, record: Json, now: Date): string {
+export function page(found: Read, record: Json, now: Date, wiki?: WikiRead): string {
   const { value, problem } = fresh(record, now, SHIPRU_MAX_MS, 'Shipru record', { rows: 'list' });
   const rows = list(value.rows);
   const work = problem
@@ -148,5 +183,5 @@ export function page(found: Read, record: Json, now: Date): string {
     : finished(rows, now) + writers(rows, now) + reviewers(rows, now);
   const old = stale({ generated_utc: found.written }, now, DAILY_MAX_MS, 'model usage table');
   const who = found.problem ? '' : callers(old ? [] : found.rows);
-  return usage(found, old, now) + who + work;
+  return usage(found, old, now) + neo(wiki, now) + who + work;
 }

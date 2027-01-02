@@ -222,12 +222,13 @@ export const OWN: Record<
     return backOffice(found, at);
   },
   models: async (records, at, log) => {
-    const [found, runner] = await Promise.all([
+    const [found, runner, wikiSnap] = await Promise.all([
       recent(records, 'router', at, () => routes(records.s3)),
       recent(records, 'shipru', at, () => json(records.s3, records.sources.shipru)),
+      recent(records, 'wiki', at, () => snapshot(records.s3)),
     ]);
     log('models', { rows: found.rows.length, shipru: Object.keys(runner).length > 0 });
-    return models(found, runner, at);
+    return models(found, runner, at, wikiSnap);
   },
   costs: async (records, at, log) => {
     const found = await recent(records, 'costs', at, () => ledger(records.s3));
